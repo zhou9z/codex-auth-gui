@@ -1,0 +1,781 @@
+"""对话框：重命名、移除确认、切换成功、添加账号登录、恢复预览、进度等。"""
+
+from __future__ import annotations
+
+import os
+import re
+import subprocess
+import time
+from datetime import datetime
+from typing import Callable
+
+from PySide6.QtCore import QProcess, QUrl, Qt, Signal
+from PySide6.QtGui import QDesktopServices, QGuiApplication
+from PySide6.QtWidgets import (
+    QAbstractItemView,
+    QCheckBox,
+    QComboBox,
+    QDialog,
+    QFrame,
+    QHBoxLayout,
+    QHeaderView,
+    QLabel,
+    QLineEdit,
+    QMessageBox,
+    QPlainTextEdit,
+    QPushButton,
+    QTableWidget,
+    QTableWidgetItem,
+    QVBoxLayout,
+    QWidget,
+)
+
+from .. import APP_NAME
+from ..core.backup import RestorePreview, format_size
+from ..core.cli import CliClient, decode_output, process_command, strip_ansi
+from ..core.models import Account, SwitchResult, format_local, format_plan
+from ..core.redaction import redact_text
+from . import icons
+from .widgets import (
+    Avatar,
+    Badge,
+    Banner,
+    Card,
+    LinearProgress,
+    Separator,
+    make_button,
+    make_label,
+)
+
+
+def _dialog_title_bar(dialog: QDialog, title: str) -> None:
+    dialog.setWindowTitle(f"{title} - {APP_NAME}")
+
+
+def show_error(parent: QWidget | None, title: str, message: str, detail: str = "") -> None:
+    box = QMessageBox(parent)
+    box.setWindowTitle(title)
+    box.setIcon(QMessageBox.Icon.Warning)
+    box.setText(message)
+    if detail:
+        box.setDetailedText(detail)
+    box.addButton("知道了", QMessageBox.ButtonRole.AcceptRole)
+    box.exec()
+
+
+def show_info(parent: QWidget | None, title: str, message: str, detail: str = "") -> None:
+    box = QMessageBox(parent)
+    box.setWindowTitle(title)
+    box.setIcon(QMessageBox.Icon.Information)
+    box.setText(message)
+    if detail:
+        box.setDetailedText(detail)
+    box.addButton("知道了", QMessageBox.ButtonRole.AcceptRole)
+    box.exec()
+
+
+# ---------------------------------------------------------------------------
+# 修改昵称
+# ---------------------------------------------------------------------------
+
+class RenameDialog(QDialog):
+    def __init__(self, account: Account, parent: QWidget | None = None):
+        super().__init__(parent)
+        _dialog_title_bar(self, "修改账号昵称")
+        self.setModal(True)
+        self.setMinimumWidth(420)
+        self._account = account
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(22, 20, 22, 18)
+        layout.setSpacing(12)
+
+        header = QHBoxLayout()
+        header.setSpacing(10)
+        avatar = Avatar(account.display_name, 36)
+        header.addWidget(avatar)
+        info = QVBoxLayout()
+        info.setSpacing(2)
+        info.addWidget(make_label(account.display_name, "cardTitle"))
+        info.addWidget(make_label(account.email or "（无邮箱）", "small"))
+        header.addLayout(info, 1)
+        layout.addLayout(header)
+
+        layout.addWidget(make_label("账号昵称（alias）", "secondary"))
+        self.input = QLineEdit(account.alias or "")
+        self.input.setPlaceholderText("例如：工作号、个人号")
+        self.input.setMaxLength(40)
+        self.input.setClearButtonEnabled(True)
+        self.input.returnPressed.connect(self._on_save)
+        layout.addWidget(self.input)
+        layout.addWidget(make_label("留空并保存将清除昵称。昵称不能全是数字，也不能以 “-” 或 “:” 开头。", "muted", wrap=True))
+
+        self.error_label = make_label("", "small")
+        self.error_label.setStyleSheet("color: #f0614f;")
+        self.error_label.hide()
+        layout.addWidget(self.error_label)
+
+        buttons = QHBoxLayout()
+        buttons.addStretch(1)
+        cancel = make_button("取消", variant="ghost", on_click=self.reject)
+        self.save_btn = make_button("保存", variant="primary", on_click=self._on_save)
+        self.save_btn.setDefault(True)
+        buttons.addWidget(cancel)
+        buttons.addWidget(self.save_btn)
+        layout.addLayout(buttons)
+
+    def _on_save(self) -> None:
+        text = self.input.text().strip()
+        if text:
+            if text.startswith("-") or text.startswith(":"):
+                self._show_error("昵称不能以 “-” 或 “:” 开头")
+                return
+            if text.isdigit():
+                self._show_error("昵称不能全部是数字（数字会被当作账号序号）")
+                return
+            if any(ord(ch) < 32 for ch in text):
+                self._show_error("昵称不能包含控制字符")
+                return
+        self.accept()
+
+    def _show_error(self, message: str) -> None:
+        self.error_label.setText(message)
+        self.error_label.show()
+
+    def value(self) -> str | None:
+        text = self.input.text().strip()
+        return text or None
+
+
+# ---------------------------------------------------------------------------
+# 移除账号确认（需勾选确认，二次确认）
+# ---------------------------------------------------------------------------
+
+class RemoveConfirmDialog(QDialog):
+    def __init__(self, account: Account, parent: QWidget | None = None):
+        super().__init__(parent)
+        _dialog_title_bar(self, "移除账号")
+        self.setModal(True)
+        self.setMinimumWidth(460)
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(22, 20, 22, 18)
+        layout.setSpacing(12)
+
+        title = make_label(f"确定要移除 {account.display_name} 吗？", "cardTitle")
+        layout.addWidget(title)
+
+        card = Card(padding=12, spacing=4)
+        email_label = make_label(account.email or "（无邮箱）", "secondary")
+        email_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        card.vbox.addWidget(email_label)
+        card.vbox.addWidget(make_label(f"订阅类型：{format_plan(account.plan)}", "muted"))
+        layout.addWidget(card)
+
+        warn_text = (
+            "移除后，该账号保存在本机的登录凭证快照会被删除，之后无法再切换回此账号（需要重新登录添加）。"
+            "此操作不会删除 Codex 的历史对话或工作区数据。"
+        )
+        if account.active:
+            warn_text += "\n\n该账号当前正在使用中：移除后请重启 Codex 客户端，新激活的账号才会生效。"
+        banner = Banner(warn_text, tone="warning")
+        layout.addWidget(banner)
+
+        self.checkbox = QCheckBox("我确认要移除该账号及其本地凭证快照")
+        layout.addWidget(self.checkbox)
+
+        buttons = QHBoxLayout()
+        buttons.addStretch(1)
+        cancel = make_button("取消", variant="ghost", on_click=self.reject)
+        self.remove_btn = make_button("移除账号", icon_name="trash", variant="danger", on_click=self._confirm)
+        self.remove_btn.setEnabled(False)
+        self.checkbox.toggled.connect(self.remove_btn.setEnabled)
+        buttons.addWidget(cancel)
+        buttons.addWidget(self.remove_btn)
+        layout.addLayout(buttons)
+
+    def _confirm(self) -> None:
+        if self.checkbox.isChecked():
+            self.accept()
+
+
+# ---------------------------------------------------------------------------
+# 切换成功：提示重启客户端 + 账号隔离说明
+# ---------------------------------------------------------------------------
+
+class SwitchSuccessDialog(QDialog):
+    def __init__(
+        self,
+        account: Account,
+        client_running: bool,
+        headline: str = "账号已切换",
+        parent: QWidget | None = None,
+    ):
+        super().__init__(parent)
+        _dialog_title_bar(self, headline)
+        self.setModal(True)
+        self.setMinimumWidth(500)
+        self.choice = "none"
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(22, 20, 22, 18)
+        layout.setSpacing(12)
+
+        header = QHBoxLayout()
+        header.setSpacing(12)
+        header.addWidget(Avatar(account.display_name, 40))
+        info = QVBoxLayout()
+        info.setSpacing(3)
+        info.addWidget(make_label(headline, "cardTitle"))
+        identity = account.email or account.display_name
+        info.addWidget(make_label(f"当前账号：{account.alias or account.identity_label}", "secondary"))
+        if account.alias and account.email:
+            info.addWidget(make_label(account.email, "muted"))
+        header.addLayout(info, 1)
+        header.addWidget(Badge(format_plan(account.plan), "outline"), 0, Qt.AlignmentFlag.AlignTop)
+        layout.addLayout(header)
+
+        if client_running:
+            banner = Banner(
+                "Codex 客户端正在运行。账号切换后需要重启客户端才会生效。\n"
+                "重启前请先保存正在进行或尚未完成的任务与编辑内容，重启会中断当前正在运行的会话。",
+                tone="warning",
+            )
+        else:
+            banner = Banner("Codex 客户端当前未在运行。下次启动客户端时将自动使用新账号。", tone="info")
+        layout.addWidget(banner)
+
+        isolation = Banner(
+            "提示：Codex 的历史对话按账号隔离显示。如果切换后看不到原有对话，这是账号隔离机制，"
+            "原历史数据并未被删除；切换回原账号即可查看。本工具不会修改或删除任何历史对话数据。",
+            tone="info",
+            icon_name="shield",
+        )
+        layout.addWidget(isolation)
+
+        buttons = QHBoxLayout()
+        buttons.addSpacing(2)
+        if client_running:
+            later = make_button("稍后手动重启", variant="ghost", on_click=lambda: self._choose("none"))
+            restart = make_button("立即重启客户端", icon_name="refresh", variant="primary", on_click=lambda: self._choose("restart"))
+            restart.setDefault(True)
+            buttons.addWidget(later)
+            buttons.addStretch(1)
+            buttons.addWidget(restart)
+        else:
+            done = make_button("完成", variant="ghost", on_click=lambda: self._choose("none"))
+            launch = make_button("启动 Codex 客户端", icon_name="play", variant="primary", on_click=lambda: self._choose("launch"))
+            buttons.addWidget(done)
+            buttons.addStretch(1)
+            buttons.addWidget(launch)
+        layout.addLayout(buttons)
+
+    def _choose(self, choice: str) -> None:
+        self.choice = choice
+        self.accept()
+
+
+# ---------------------------------------------------------------------------
+# 添加账号（login 流程）
+# ---------------------------------------------------------------------------
+
+_URL_RE = re.compile(r"https?://[^\s\"'<>]+")
+_ANSI_STRIP_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
+
+
+class LoginDialog(QDialog):
+    """运行 codex-auth login [--device-auth]，实时显示输出与登录链接。"""
+
+    def __init__(self, controller, parent: QWidget | None = None):
+        super().__init__(parent)
+        _dialog_title_bar(self, "添加账号")
+        self.controller = controller
+        self.setModal(True)
+        self.setMinimumSize(560, 470)
+        self.succeeded = False
+        self._process: QProcess | None = None
+        self._exclusive_held = False
+        self._started = False
+        self._cancelled = False
+        self._login_url: str | None = None
+        self._output_buffer = ""
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(22, 20, 22, 18)
+        layout.setSpacing(12)
+
+        layout.addWidget(make_label("添加账号", "cardTitle"))
+        desc = make_label(
+            "通过官方 codex-auth login 登录新的 ChatGPT 账号。登录成功后账号会被添加到本机，"
+            "并自动设为当前账号。登录过程在后台运行，不会阻塞界面。",
+            "secondary",
+            wrap=True,
+        )
+        layout.addWidget(desc)
+
+        method_row = QHBoxLayout()
+        method_row.setSpacing(10)
+        method_row.addWidget(make_label("登录方式", "secondary"))
+        self.method_combo = QComboBox()
+        self.method_combo.addItem("设备码登录（推荐，在浏览器输入设备码）", "device")
+        self.method_combo.addItem("浏览器登录（codex login 自动打开浏览器）", "browser")
+        self.method_combo.setMinimumWidth(300)
+        method_row.addWidget(self.method_combo, 1)
+        layout.addLayout(method_row)
+
+        self.status_card = Card(padding=14, spacing=8)
+        status_row = QHBoxLayout()
+        status_row.setSpacing(8)
+        self.status_label = make_label("尚未开始登录", "value")
+        self.status_label.setWordWrap(True)
+        status_row.addWidget(self.status_label, 1)
+        self.progress = LinearProgress()
+        self.progress.set_percent(None)
+        self.status_card.vbox.addLayout(status_row)
+        self.status_card.vbox.addWidget(self.progress)
+        self.hint_label = make_label("点击下方“开始登录”后，请按提示在浏览器中完成 OpenAI 账号登录。", "small", wrap=True)
+        self.status_card.vbox.addWidget(self.hint_label)
+
+        link_row = QHBoxLayout()
+        link_row.setSpacing(8)
+        self.open_link_btn = make_button("打开登录页面", icon_name="external", size="sm", on_click=self._open_link)
+        self.copy_link_btn = make_button("复制链接/代码", size="sm", on_click=self._copy_link)
+        self.open_link_btn.setEnabled(False)
+        self.copy_link_btn.setEnabled(False)
+        link_row.addWidget(self.open_link_btn)
+        link_row.addWidget(self.copy_link_btn)
+        link_row.addStretch(1)
+        self.status_card.vbox.addLayout(link_row)
+        layout.addWidget(self.status_card)
+
+        self.log_view = QPlainTextEdit()
+        self.log_view.setReadOnly(True)
+        self.log_view.setMaximumBlockCount(400)
+        self.log_view.setPlaceholderText("登录输出将显示在这里…")
+        self.log_view.setMinimumHeight(120)
+        layout.addWidget(self.log_view, 1)
+
+        buttons = QHBoxLayout()
+        buttons.addStretch(1)
+        self.cancel_btn = make_button("取消", variant="ghost", on_click=self.reject)
+        self.start_btn = make_button("开始登录", icon_name="play", variant="primary", on_click=self._start)
+        self.start_btn.setDefault(True)
+        buttons.addWidget(self.cancel_btn)
+        buttons.addWidget(self.start_btn)
+        layout.addLayout(buttons)
+
+    # -- 流程控制 ---------------------------------------------------------
+
+    def _selected_device(self) -> bool:
+        return self.method_combo.currentData() == "device"
+
+    def _start(self) -> None:
+        if self._started:
+            return
+        cli = self.controller.cli
+        if cli is None:
+            self._set_status("未找到可用的 codex-auth，无法开始登录", error=True)
+            return
+        if not self._exclusive_held:
+            self.controller.begin_exclusive()
+            self._exclusive_held = True
+        self._started = True
+        self._output_buffer = ""
+        self._login_url = None
+        self.log_view.clear()
+        self.open_link_btn.setEnabled(False)
+        self.copy_link_btn.setEnabled(False)
+        self.method_combo.setEnabled(False)
+        self.start_btn.setEnabled(False)
+        self.start_btn.setText("登录中…")
+        self._set_status("正在启动登录流程…")
+        self.progress.set_percent(None)
+
+        args = CliClient.login_args(self._selected_device())
+        program, arguments = process_command(cli.executable, args)
+        process = QProcess(self)
+        self._process = process
+        process.setProgram(program)
+        process.setArguments(arguments)
+        process.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
+        process.readyReadStandardOutput.connect(self._on_ready_read)
+        process.finished.connect(self._on_finished)
+        process.errorOccurred.connect(self._on_process_error)
+        process.start()
+
+    def _on_ready_read(self) -> None:
+        if self._process is None:
+            return
+        raw = bytes(self._process.readAllStandardOutput())
+        text = strip_ansi(decode_output(raw))
+        if not text:
+            return
+        self._output_buffer += text
+        self.log_view.moveCursor(self.log_view.textCursor().MoveOperation.End)
+        self.log_view.insertPlainText(text)
+        self.log_view.moveCursor(self.log_view.textCursor().MoveOperation.End)
+        urls = _URL_RE.findall(text)
+        if urls:
+            self._login_url = urls[-1].rstrip(".,);")
+            self.open_link_btn.setEnabled(True)
+            self.copy_link_btn.setEnabled(True)
+        self._update_status_from_output()
+
+    def _update_status_from_output(self) -> None:
+        low = self._output_buffer.lower()
+        if "device" in low or "code" in low or "enter" in low:
+            self._set_status("等待登录完成…请按上方输出中的提示在浏览器打开链接并输入设备码/确认登录")
+        elif self.login_url:
+            self._set_status("等待登录完成…请在浏览器中完成授权")
+        elif self._output_buffer.strip():
+            self._set_status("登录流程运行中，请按下方输出提示操作…")
+
+    def _set_status(self, text: str, error: bool = False) -> None:
+        self.status_label.setText(text)
+        self.status_label.setStyleSheet("color: #f0614f;" if error else "")
+        self.hint_label.setVisible(not error and not self._login_url)
+        self.hint_label.setText("提示：若浏览器未自动打开，可点击“打开登录页面”或复制链接到浏览器。")
+
+    @property
+    def login_url(self) -> str | None:
+        return self._login_url
+
+    def _open_link(self) -> None:
+        urls = _URL_RE.findall(self._output_buffer)
+        url = self._login_url or (urls[-1] if urls else None)
+        if url:
+            QDesktopServices.openUrl(QUrl(url))
+
+    def _copy_link(self) -> None:
+        if self._output_buffer.strip():
+            QGuiApplication.clipboard().setText(self._output_buffer.strip())
+
+    def _on_process_error(self, error) -> None:
+        if error == QProcess.ProcessError.FailedToStart:
+            self._started = False
+            self._set_status("无法启动登录进程，请检查 codex-auth 是否可正常执行", error=True)
+            self.start_btn.setEnabled(True)
+            self.start_btn.setText("重新开始登录")
+            self.method_combo.setEnabled(True)
+            self.progress.set_percent(None)
+
+    def _on_finished(self, exit_code: int, _exit_status) -> None:
+        if self._cancelled:
+            return
+        self._on_ready_read()
+        self._process = None
+        self.progress.set_percent(None)
+        if exit_code == 0:
+            self.succeeded = True
+            self._set_status("登录成功，账号已添加")
+            self.progress.set_percent(100)
+            self.accept()
+            return
+        tail = "\n".join(self._output_buffer.strip().splitlines()[-4:])
+        self._started = False
+        self._set_status(f"登录未完成（退出码 {exit_code}）。请查看下方输出，完成后可重试。", error=True)
+        if tail:
+            self.log_view.appendPlainText("")
+            self.log_view.appendPlainText(f"[退出码 {exit_code}] {tail}")
+        self.start_btn.setEnabled(True)
+        self.start_btn.setText("重新开始登录")
+        self.method_combo.setEnabled(True)
+
+    def _kill_process(self) -> None:
+        self._cancelled = True
+        process = self._process
+        self._process = None
+        if process is None:
+            return
+        try:
+            pid = int(process.processId() or 0)
+        except (TypeError, ValueError):
+            pid = 0
+        if pid:
+            try:
+                subprocess.run(
+                    ["taskkill", "/PID", str(pid), "/T", "/F"],
+                    capture_output=True,
+                    timeout=5,
+                    creationflags=0x08000000 if os.name == "nt" else 0,
+                )
+            except (OSError, subprocess.SubprocessError):
+                pass
+        try:
+            process.kill()
+            process.waitForFinished(1500)
+        except RuntimeError:
+            pass
+
+    def _release_exclusive(self) -> None:
+        if self._exclusive_held:
+            self._exclusive_held = False
+            self.controller.end_exclusive(refresh=False)
+
+    def done(self, result: int) -> None:
+        if not (result == QDialog.DialogCode.Accepted and self.succeeded):
+            self._kill_process()
+            self._release_exclusive()
+        super().done(result)
+
+    def keyPressEvent(self, event) -> None:  # noqa: N802
+        if event.key() == Qt.Key.Key_Escape:
+            self.reject()
+            return
+        super().keyPressEvent(event)
+
+
+# ---------------------------------------------------------------------------
+# 恢复预览与确认
+# ---------------------------------------------------------------------------
+
+class RestorePreviewDialog(QDialog):
+    def __init__(
+        self,
+        preview: RestorePreview,
+        client_running: bool,
+        client_checker: Callable[[], bool],
+        parent: QWidget | None = None,
+    ):
+        super().__init__(parent)
+        _dialog_title_bar(self, "恢复备份")
+        self.setModal(True)
+        self.setMinimumSize(700, 600)
+        self.preview = preview
+        self.client_checker = client_checker
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(22, 20, 22, 18)
+        layout.setSpacing(12)
+
+        layout.addWidget(make_label("恢复备份预览", "cardTitle"))
+        created = format_local(preview.created_at, "%Y-%m-%d %H:%M:%S") if preview.created_at else "未知"
+        summary = (
+            f"备份时间：{created}　|　目标工作区：{preview.target_home}\n"
+            f"将新增 {preview.to_add} 个文件，覆盖 {preview.to_overwrite} 个文件，"
+            f"跳过 {preview.unchanged} 个内容相同的文件，共约 {format_size(preview.total_bytes)}"
+        )
+        summary_label = make_label(summary, "secondary", wrap=True)
+        layout.addWidget(summary_label)
+
+        self.client_banner = Banner("", tone="warning" if client_running else "success")
+        layout.addWidget(self.client_banner)
+        self._update_client_banner(client_running)
+
+        notes = [
+            "恢复只会补齐或覆盖备份中列出的工作区数据，不会删除工作区中多出来的历史文件。",
+            "登录凭证（auth.json、accounts/、registry.json、.sandbox-secrets 等）永远不在备份与恢复范围内。",
+            "恢复前会自动为当前工作区创建一份安全备份，以便需要时回退。",
+        ]
+        notes.extend(preview.warnings)
+        note_text = "\n".join(f"• {n}" for n in notes)
+        layout.addWidget(Banner(note_text, tone="info", icon_name="shield"))
+
+        header = QHBoxLayout()
+        header.addWidget(make_label("文件变更明细", "sectionTitle"))
+        header.addStretch(1)
+        header.addWidget(make_label("操作", "muted"))
+        layout.addLayout(header)
+
+        self.table = QTableWidget()
+        self.table.setColumnCount(3)
+        self.table.setHorizontalHeaderLabels(["操作", "文件（相对工作区）", "大小"])
+        self.table.verticalHeader().setVisible(False)
+        self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.table.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
+        self.table.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.table.setShowGrid(False)
+        header_view = self.table.horizontalHeader()
+        header_view.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        header_view.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        header_view.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
+        self.table.verticalHeader().setDefaultSectionSize(26)
+        layout.addWidget(self.table, 1)
+
+        limit = 200
+        action_names = {"new": "新增", "overwrite": "覆盖", "unchanged": "相同（跳过）"}
+        entries = preview.entries[:limit]
+        self.table.setRowCount(len(entries))
+        for row, entry in enumerate(entries):
+            action_item = QTableWidgetItem(action_names.get(entry.action, entry.action))
+            self.table.setItem(row, 0, action_item)
+            self.table.setItem(row, 1, QTableWidgetItem(entry.relpath))
+            size_item = QTableWidgetItem(format_size(entry.size))
+            size_item.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            self.table.setItem(row, 2, size_item)
+        if len(preview.entries) > limit:
+            layout.addWidget(make_label(f"仅显示前 {limit} 条，共 {len(preview.entries)} 条", "muted"))
+        elif not preview.entries:
+            layout.addWidget(make_label("备份中没有可恢复的文件", "muted"))
+
+        self.checkbox = QCheckBox("我已了解风险：恢复会覆盖目标工作区中的同名文件，且已退出 Codex 客户端")
+        self.checkbox.setEnabled(not client_running)
+        layout.addWidget(self.checkbox)
+
+        buttons = QHBoxLayout()
+        self.recheck_btn = make_button("重新检测客户端", size="sm", on_click=self._recheck_client)
+        buttons.addWidget(self.recheck_btn)
+        buttons.addStretch(1)
+        cancel = make_button("取消", variant="ghost", on_click=self.reject)
+        self.confirm_btn = make_button("确认恢复", icon_name="restore", variant="danger", on_click=self._confirm)
+        self.confirm_btn.setEnabled(False)
+        self.checkbox.toggled.connect(self.confirm_btn.setEnabled)
+        buttons.addWidget(cancel)
+        buttons.addWidget(self.confirm_btn)
+        layout.addLayout(buttons)
+
+        self._client_running = client_running
+
+    def _update_client_banner(self, running: bool) -> None:
+        self._client_running = running
+        if running:
+            self.client_banner.setProperty("tone", "warning")
+            self.client_banner.label.setText(
+                "检测到 Codex 客户端正在运行。恢复工作区数据库前请先完全退出 Codex 客户端（包括系统托盘中的进程），"
+                "退出后点击“重新检测客户端”。"
+            )
+        else:
+            self.client_banner.setProperty("tone", "success")
+            self.client_banner.label.setText("Codex 客户端当前未在运行，可以安全执行恢复。")
+        style = self.client_banner.style()
+        style.unpolish(self.client_banner)
+        style.polish(self.client_banner)
+        self.client_banner.update()
+
+    def _recheck_client(self) -> None:
+        running = bool(self.client_checker())
+        self._update_client_banner(running)
+        self.checkbox.setEnabled(not running)
+        if running:
+            self.checkbox.setChecked(False)
+        self.confirm_btn.setEnabled((not running) and self.checkbox.isChecked())
+
+    def _confirm(self) -> None:
+        if self._client_running or not self.checkbox.isChecked():
+            return
+        self.accept()
+
+
+# ---------------------------------------------------------------------------
+# 进度对话框
+# ---------------------------------------------------------------------------
+
+class ProgressDialog(QDialog):
+    def __init__(self, title: str, heading: str, parent: QWidget | None = None, cancellable: bool = True):
+        super().__init__(parent)
+        _dialog_title_bar(self, title)
+        self.setModal(True)
+        self.setMinimumWidth(480)
+        self.cancelled = False
+        self.on_cancel: Callable[[], None] | None = None
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(22, 20, 22, 18)
+        layout.setSpacing(12)
+        layout.addWidget(make_label(heading, "cardTitle"))
+        self.detail_label = make_label("正在准备…", "secondary", wrap=True)
+        layout.addWidget(self.detail_label)
+        self.progress = LinearProgress()
+        self.progress.set_percent(0)
+        layout.addWidget(self.progress)
+        self.sub_label = make_label("", "muted")
+        layout.addWidget(self.sub_label)
+
+        buttons = QHBoxLayout()
+        buttons.addStretch(1)
+        self.cancel_btn = make_button("取消", variant="ghost", on_click=self._on_cancel)
+        self.cancel_btn.setVisible(cancellable)
+        buttons.addWidget(self.cancel_btn)
+        layout.addLayout(buttons)
+
+    def _on_cancel(self) -> None:
+        self.cancelled = True
+        self.cancel_btn.setEnabled(False)
+        self.cancel_btn.setText("正在取消…")
+        if self.on_cancel is not None:
+            self.on_cancel()
+
+    def set_progress(self, percent: float | None, detail: str | None = None, sub: str | None = None) -> None:
+        if percent is None:
+            self.progress.set_percent(None)
+        else:
+            self.progress.set_percent(percent)
+        if detail is not None:
+            self.detail_label.setText(detail)
+        if sub is not None:
+            self.sub_label.setText(sub)
+
+    def reject(self) -> None:  # 禁止 Esc 直接关闭（取消走按钮回调清理）
+        if self.cancel_btn.isVisible():
+            self._on_cancel()
+        else:
+            super().reject()
+
+    def keyPressEvent(self, event) -> None:  # noqa: N802
+        if event.key() == Qt.Key.Key_Escape:
+            if self.cancel_btn.isVisible():
+                self._on_cancel()
+            return
+        super().keyPressEvent(event)
+
+
+# ---------------------------------------------------------------------------
+# 添加账号成功/备份结果等辅助
+# ---------------------------------------------------------------------------
+
+class BackupResultDialog(QDialog):
+    def __init__(
+        self,
+        title: str,
+        heading: str,
+        summary: str,
+        backup_path: str | None = None,
+        parent: QWidget | None = None,
+    ):
+        super().__init__(parent)
+        _dialog_title_bar(self, title)
+        self.setModal(True)
+        self.setMinimumWidth(480)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(22, 20, 22, 18)
+        layout.setSpacing(12)
+
+        top = QHBoxLayout()
+        top.setSpacing(12)
+        icon_label = QLabel()
+        icons.bind_icon(icon_label, "check", "success", 26)
+        top.addWidget(icon_label, 0, Qt.AlignmentFlag.AlignTop)
+        text_col = QVBoxLayout()
+        text_col.setSpacing(4)
+        text_col.addWidget(make_label(heading, "cardTitle"))
+        text_col.addWidget(make_label(summary, "secondary", wrap=True))
+        top.addLayout(text_col, 1)
+        layout.addLayout(top)
+
+        if backup_path:
+            path_label = make_label(backup_path, "muted", wrap=True)
+            path_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+            card = Card(padding=12, spacing=4)
+            card.vbox.addWidget(make_label("存放路径", "muted"))
+            card.vbox.addWidget(path_label)
+            layout.addWidget(card)
+
+        buttons = QHBoxLayout()
+        buttons.addStretch(1)
+        if backup_path:
+            open_btn = make_button("打开所在文件夹", icon_name="folder", on_click=lambda: self._open_folder(backup_path))
+            buttons.addWidget(open_btn)
+        close_btn = make_button("完成", variant="primary", on_click=self.accept)
+        close_btn.setDefault(True)
+        buttons.addWidget(close_btn)
+        layout.addLayout(buttons)
+
+    @staticmethod
+    def _open_folder(path: str) -> None:
+        try:
+            if os.path.isdir(path):
+                os.startfile(path)  # type: ignore[attr-defined]
+            else:
+                os.startfile(os.path.dirname(path))  # type: ignore[attr-defined]
+        except OSError:
+            QDesktopServices.openUrl(QUrl.fromLocalFile(os.path.dirname(path)))

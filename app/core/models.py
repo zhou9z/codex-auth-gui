@@ -1,0 +1,495 @@
+"""codex-auth JSON 数据结构模型与展示格式化工具。
+
+字段语义遵循 Loongphy/codex-auth docs/json-api.md（schema_version = 1）。
+解析时忽略未知字段，对缺失字段返回 None / 空值，绝不编造数据。
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from datetime import datetime
+from typing import Any
+
+
+# ---------------------------------------------------------------------------
+# 基础解析与格式化
+# ---------------------------------------------------------------------------
+
+def _as_int(value: Any) -> int | None:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float):
+        return int(value)
+    return None
+
+
+def _as_float(value: Any) -> float | None:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        return float(value)
+    if isinstance(value, str):
+        try:
+            return float(value)
+        except ValueError:
+            return None
+    return None
+
+
+def _as_str(value: Any) -> str | None:
+    if isinstance(value, str):
+        value = value.strip()
+        return value or None
+    return None
+
+
+def _clamp(value: float, low: float = 0.0, high: float = 100.0) -> float:
+    return max(low, min(high, value))
+
+
+PLAN_LABELS: dict[str, str] = {
+    "plus": "Plus",
+    "pro": "Pro",
+    "free": "Free",
+    "business": "Business",
+    "business_premium": "Business Premium",
+    "enterprise": "Enterprise",
+    "enterprise_automation": "Enterprise Automation",
+    "edu": "Edu",
+    "edu_plus": "Edu Plus",
+    "edu_pro": "Edu Pro",
+}
+
+
+def format_plan(plan: str | None) -> str:
+    """把 CLI 已归一化的 plan 标签转换为展示文本（不重复后端的映射逻辑）。"""
+    if not plan:
+        return "未知"
+    key = plan.strip().lower()
+    if key in PLAN_LABELS:
+        return PLAN_LABELS[key]
+    return key.replace("_", " ").replace("-", " ").title()
+
+
+def format_percent(value: float | None) -> str:
+    if value is None:
+        return "未知"
+    if abs(value - round(value)) < 0.05:
+        return f"{round(value):.0f}%"
+    return f"{value:.1f}%"
+
+
+def format_duration(seconds: float) -> str:
+    seconds = max(0, int(seconds))
+    days, rem = divmod(seconds, 86400)
+    hours, rem = divmod(rem, 3600)
+    minutes, secs = divmod(rem, 60)
+    if days:
+        return f"{days} 天 {hours} 小时" if hours else f"{days} 天"
+    if hours:
+        return f"{hours} 小时 {minutes} 分" if minutes else f"{hours} 小时"
+    if minutes:
+        return f"{minutes} 分钟"
+    return f"{secs} 秒"
+
+
+def format_local(ts: int | float | None, fmt: str = "%m-%d %H:%M") -> str | None:
+    if ts is None:
+        return None
+    try:
+        return datetime.fromtimestamp(ts).strftime(fmt)
+    except (OverflowError, OSError, ValueError):
+        return None
+
+
+def format_timestamp(ts: int | float | None) -> str:
+    """完整本地时间，未知时返回“未知”。"""
+    result = format_local(ts, "%Y-%m-%d %H:%M:%S") if ts is not None else None
+    return result or "未知"
+
+
+def format_reset_at(resets_at: int | None) -> str:
+    result = format_local(resets_at, "%m-%d %H:%M")
+    return result or "未知"
+
+
+def format_countdown(resets_at: int | None, now: float) -> str:
+    if resets_at is None:
+        return "未知"
+    delta = resets_at - now
+    if delta <= 0:
+        return "已到重置时间"
+    return f"{format_duration(delta)}后重置"
+
+
+def format_plan_expiry(plan_expires_at: int | None, now: float) -> str:
+    if plan_expires_at is None:
+        return "未知"
+    if plan_expires_at <= now:
+        return "已过期"
+    return format_local(plan_expires_at, "%Y-%m-%d") or "未知"
+
+
+def format_source(source: str | None) -> str:
+    return {
+        "api": "API 刷新",
+        "local": "本地数据",
+        "cache": "缓存数据",
+        "none": "无数据",
+    }.get(source or "", "未知")
+
+
+def quota_level(remaining: float | None) -> str:
+    """额度等级：good（充足）/ low（较低）/ critical（即将用尽）/ unknown。"""
+    if remaining is None:
+        return "unknown"
+    if remaining >= 50:
+        return "good"
+    if remaining >= 20:
+        return "low"
+    return "critical"
+
+
+def window_title(window: "UsageWindow | None", fallback: str) -> str:
+    """根据 window_minutes 给出额度窗口名称。"""
+    if window is not None and window.window_minutes:
+        minutes = window.window_minutes
+        if minutes == 300:
+            return "5 小时额度"
+        if minutes == 10080:
+            return "每周额度"
+        if minutes % 1440 == 0:
+            return f"{minutes // 1440} 天额度"
+        if minutes % 60 == 0:
+            return f"{minutes // 60} 小时额度"
+        return f"{minutes} 分钟额度"
+    return fallback
+
+
+# ---------------------------------------------------------------------------
+# 用量数据
+# ---------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class UsageWindow:
+    used_percent: float | None = None
+    window_minutes: int | None = None
+    resets_at: int | None = None
+
+    @classmethod
+    def from_dict(cls, data: Any) -> "UsageWindow | None":
+        if not isinstance(data, dict):
+            return None
+        return cls(
+            used_percent=_as_float(data.get("used_percent")),
+            window_minutes=_as_int(data.get("window_minutes")),
+            resets_at=_as_int(data.get("resets_at")),
+        )
+
+    @property
+    def remaining_percent(self) -> float | None:
+        """剩余百分比 = 100 - used_percent，限制在 0..100；缺失时返回 None。"""
+        if self.used_percent is None:
+            return None
+        return _clamp(100.0 - self.used_percent)
+
+    def is_stale(self, now: float) -> bool:
+        """resets_at 已经过去：快照已过期，不应假定额度已回满。"""
+        return self.resets_at is not None and self.resets_at <= now
+
+
+@dataclass(frozen=True)
+class UsageRefresh:
+    requested: bool = False
+    method: str | None = None
+    status: str | None = None
+    http_status: int | None = None
+    error_code: str | None = None
+
+    @classmethod
+    def from_dict(cls, data: Any) -> "UsageRefresh":
+        if not isinstance(data, dict):
+            return cls()
+        return cls(
+            requested=bool(data.get("requested", False)),
+            method=_as_str(data.get("method")),
+            status=_as_str(data.get("status")),
+            http_status=_as_int(data.get("http_status")),
+            error_code=_as_str(data.get("error_code")),
+        )
+
+    @property
+    def failed(self) -> bool:
+        return self.status in ("http_error", "missing_auth", "error")
+
+    def summary(self) -> str | None:
+        """本次刷新的失败说明；非失败返回 None。"""
+        if not self.failed:
+            return None
+        if self.status == "http_error":
+            if self.http_status == 401:
+                return "登录可能已过期（HTTP 401），请尝试重新登录"
+            if self.http_status == 403:
+                return "访问被拒绝（HTTP 403）"
+            if self.http_status == 429:
+                return "请求过于频繁（HTTP 429），请稍后再试"
+            if self.http_status:
+                return f"HTTP 请求失败（{self.http_status}）"
+            return "HTTP 请求失败"
+        if self.status == "missing_auth":
+            return "登录凭证缺失或已失效，请重新登录"
+        if self.error_code:
+            return f"刷新失败（{self.error_code}）"
+        return "刷新失败"
+
+
+@dataclass(frozen=True)
+class UsageInfo:
+    source: str = "none"
+    updated_at: int | None = None
+    primary: UsageWindow | None = None
+    secondary: UsageWindow | None = None
+    credits_balance: float | None = None
+    has_credits: bool | None = None
+    unlimited_credits: bool | None = None
+    reset_credits: int | None = None
+    refresh: UsageRefresh = field(default_factory=UsageRefresh)
+
+    @classmethod
+    def from_dict(cls, data: Any) -> "UsageInfo":
+        if not isinstance(data, dict):
+            return cls()
+        credits = data.get("credits") if isinstance(data.get("credits"), dict) else {}
+        return cls(
+            source=_as_str(data.get("source")) or "none",
+            updated_at=_as_int(data.get("updated_at")),
+            primary=UsageWindow.from_dict(data.get("primary")),
+            secondary=UsageWindow.from_dict(data.get("secondary")),
+            credits_balance=_as_float(credits.get("balance")),
+            has_credits=bool(credits.get("has_credits")) if isinstance(credits.get("has_credits"), bool) else None,
+            unlimited_credits=bool(credits.get("unlimited")) if isinstance(credits.get("unlimited"), bool) else None,
+            reset_credits=_as_int(data.get("reset_credits")),
+            refresh=UsageRefresh.from_dict(data.get("refresh")),
+        )
+
+    @property
+    def has_any_snapshot(self) -> bool:
+        return self.source != "none" and (self.primary is not None or self.secondary is not None)
+
+
+# ---------------------------------------------------------------------------
+# 账号与列表
+# ---------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class Account:
+    number: int = 0
+    account_key: str = ""
+    email: str | None = None
+    alias: str | None = None
+    account_name: str | None = None
+    plan: str = ""
+    auth_mode: str | None = None
+    access_token_expires_at: int | None = None
+    plan_expires_at: int | None = None
+    active: bool = False
+    created_at: int | None = None
+    last_used_at: int | None = None
+    usage: UsageInfo = field(default_factory=UsageInfo)
+
+    @classmethod
+    def from_dict(cls, data: Any) -> "Account":
+        if not isinstance(data, dict):
+            raise ValueError("account object is not a dict")
+        return cls(
+            number=_as_int(data.get("number")) or 0,
+            account_key=_as_str(data.get("account_key")) or "",
+            email=_as_str(data.get("email")),
+            alias=_as_str(data.get("alias")),
+            account_name=_as_str(data.get("account_name")),
+            plan=_as_str(data.get("plan")) or "",
+            auth_mode=_as_str(data.get("auth_mode")),
+            access_token_expires_at=_as_int(data.get("access_token_expires_at")),
+            plan_expires_at=_as_int(data.get("plan_expires_at")),
+            active=bool(data.get("active", False)),
+            created_at=_as_int(data.get("created_at")),
+            last_used_at=_as_int(data.get("last_used_at")),
+            usage=UsageInfo.from_dict(data.get("usage")),
+        )
+
+    @property
+    def display_name(self) -> str:
+        """优先昵称（alias），其次账号名称，再其次邮箱。"""
+        return self.alias or self.account_name or self.email or "未知账号"
+
+    @property
+    def plan_label(self) -> str:
+        return format_plan(self.plan)
+
+    @property
+    def identity_label(self) -> str:
+        """用于提示消息的“昵称(email)”形式。"""
+        if self.alias and self.email:
+            return f"{self.alias} ({self.email})"
+        return self.alias or self.email or self.account_name or "未知账号"
+
+    @property
+    def initial(self) -> str:
+        name = self.alias or self.account_name or self.email or "?"
+        return name[:1].upper()
+
+    def login_warning(self) -> str | None:
+        """根据用量刷新状态推断登录异常提示。"""
+        refresh = self.usage.refresh
+        if refresh.failed:
+            return refresh.summary()
+        return None
+
+
+@dataclass(frozen=True)
+class AccountList:
+    schema_version: int
+    active_account_key: str | None
+    accounts: tuple[Account, ...]
+    fetched_at: float
+    source_mode: str = "api"  # api | local
+
+    @classmethod
+    def from_dict(cls, doc: Any, fetched_at: float, source_mode: str = "api") -> "AccountList":
+        if not isinstance(doc, dict):
+            raise ValueError("list document is not a dict")
+        raw_accounts = doc.get("accounts")
+        if not isinstance(raw_accounts, list):
+            raw_accounts = []
+        accounts: list[Account] = []
+        for item in raw_accounts:
+            try:
+                accounts.append(Account.from_dict(item))
+            except ValueError:
+                continue
+        return cls(
+            schema_version=_as_int(doc.get("schema_version")) or 0,
+            active_account_key=_as_str(doc.get("active_account_key")),
+            accounts=tuple(accounts),
+            fetched_at=fetched_at,
+            source_mode=source_mode,
+        )
+
+    @property
+    def active_account(self) -> Account | None:
+        for account in self.accounts:
+            if account.active:
+                return account
+        if self.active_account_key:
+            for account in self.accounts:
+                if account.account_key == self.active_account_key:
+                    return account
+        return None
+
+    def find(self, account_key: str) -> Account | None:
+        for account in self.accounts:
+            if account.account_key == account_key:
+                return account
+        return None
+
+
+# ---------------------------------------------------------------------------
+# 切换 / 移除 / 登录状态
+# ---------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class SwitchResult:
+    account: Account
+    daemon: str | None = None
+    was_previous: bool = False
+
+
+@dataclass(frozen=True)
+class RemoveResult:
+    removed: tuple[Account, ...]
+    new_active_account_key: str | None = None
+
+
+@dataclass(frozen=True)
+class LoginStatus:
+    logged_in: bool | None = None
+    label: str = "未知"
+
+
+def parse_login_status(output: str, exit_code: int = 0) -> LoginStatus:
+    """解析 `codex login status` 的输出。"""
+    low = (output or "").lower()
+    if "not logged in" in low:
+        return LoginStatus(False, "未登录")
+    if "logged in" in low:
+        if "chatgpt" in low:
+            return LoginStatus(True, "已登录（ChatGPT）")
+        if "api key" in low or "apikey" in low:
+            return LoginStatus(True, "已登录（API Key）")
+        return LoginStatus(True, "已登录")
+    if exit_code != 0:
+        return LoginStatus(None, "未知")
+    return LoginStatus(None, "未知")
+
+
+# ---------------------------------------------------------------------------
+# 额度恢复检测（用于系统托盘通知）
+# ---------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class QuotaRecovery:
+    account_key: str
+    account_label: str
+    window_label: str
+    previous_remaining: float | None
+    current_remaining: float
+
+
+def _window_recovered(prev: UsageWindow | None, curr: UsageWindow | None, now: float) -> bool:
+    if prev is None or curr is None:
+        return False
+    current = curr.remaining_percent
+    if current is None:
+        return False
+    previous = prev.remaining_percent
+    if previous is None:
+        previous = 0.0
+    if prev.resets_at is not None and curr.resets_at is not None and curr.resets_at > prev.resets_at:
+        if current > previous + 10:
+            return True
+    if prev.resets_at is not None and prev.resets_at <= now and current >= 90 and current > previous + 10:
+        return True
+    return False
+
+
+def detect_quota_recovery(
+    previous: AccountList | None,
+    current: AccountList,
+    now: float,
+) -> list[QuotaRecovery]:
+    """比较前后两次快照，找出刚刚重置恢复的额度窗口。"""
+    if previous is None:
+        return []
+    recovered: list[QuotaRecovery] = []
+    for account in current.accounts:
+        old = previous.find(account.account_key)
+        if old is None:
+            continue
+        for prev_win, curr_win, fallback in (
+            (old.usage.primary, account.usage.primary, "5 小时额度"),
+            (old.usage.secondary, account.usage.secondary, "每周额度"),
+        ):
+            if _window_recovered(prev_win, curr_win, now):
+                label = window_title(curr_win, fallback)
+                recovered.append(
+                    QuotaRecovery(
+                        account_key=account.account_key,
+                        account_label=account.display_name,
+                        window_label=label,
+                        previous_remaining=prev_win.remaining_percent if prev_win else None,
+                        current_remaining=curr_win.remaining_percent or 0.0,
+                    )
+                )
+    return recovered
