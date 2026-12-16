@@ -1,9 +1,10 @@
 # Codex Auth GUI
 
-> **制作说明**：本项目由 **DeepSeek-V4.1-Flash-1214** 制作（需求分析、代码、界面、测试与文档均在用户指导下由该模型完成）。
+> 个人自用项目 · 由 **DeepSeek-V4.1-Flash-1214** 制作
 
-基于 [Loongphy/codex-auth](https://github.com/Loongphy/codex-auth) 的轻量化、现代化 Windows 桌面图形管理工具。  
-无需打开 PowerShell 输入命令，即可通过图形界面管理本机 `codex-auth` 的账号、查看额度、启动/重启官方 Codex 客户端，并为 Codex 工作区提供本地备份保护。
+基于 [Loongphy/codex-auth](https://github.com/Loongphy/codex-auth) 的 Windows 桌面图形管理工具，通过图形界面管理本机 `codex-auth` 的账号与额度、启动/重启官方 Codex 客户端，并为 Codex 工作区提供本地备份保护。
+
+本项目为个人自用工具，按本人使用需求开发，不保证通用性、完整性与持续维护，按“现状”提供。
 
 - 原项目：<https://github.com/Loongphy/codex-auth>
 - JSON 接口文档：<https://github.com/Loongphy/codex-auth/blob/main/docs/json-api.md>
@@ -166,7 +167,7 @@ CodexAuthGUI/
 ├── run.py                     # 源码启动入口
 ├── requirements.txt / requirements-dev.txt
 ├── dist/CodexAuthGUI.exe      # 本地打包产物（不纳入 Git，可由 build.bat 生成）
-├── LICENSE                    # MIT 开源协议
+├── LICENSE                    # Unlicense（公有领域）
 └── README.md
 ```
 
@@ -236,7 +237,7 @@ CodexAuthGUI/
 - 备份仅保存在本机；若你显式勾选包含疑似密钥的“工作区配置”，备份中会原样包含这些配置，请妥善保管备份目录。
 - 恢复工作区数据库前必须先退出 Codex 客户端；程序会检测并阻止在客户端运行时恢复。
 - 不启用实验性热切换（`codex-auth app`），切换/登录后需要重启 Codex 客户端生效。
-- 本项目为第三方图形界面工具，与 OpenAI 及 Loongphy 无官方关联；使用风险自负。
+- 本项目为个人自用的第三方图形界面工具，与 OpenAI 及 Loongphy 无官方关联，按“现状”提供，使用风险自负。
 
 ---
 
@@ -264,8 +265,9 @@ CodexAuthGUI/
 
 ## 九、开源协议与制作信息
 
+- **项目定位**：个人自用项目，不提供技术支持或兼容性承诺
 - **制作模型**：DeepSeek-V4.1-Flash-1214
 - **开发提示词**：[docs/PROMPT.md](docs/PROMPT.md)
-- **开源协议**：MIT License，详见 [LICENSE](LICENSE)
+- **开源协议**：Unlicense（公有领域），详见 [LICENSE](LICENSE)
 - **致谢**：感谢 [Loongphy/codex-auth](https://github.com/Loongphy/codex-auth) 提供的命令行工具与 JSON 接口文档。
-- 本项目为第三方图形界面工具，与 OpenAI 及 Loongphy 无官方关联。
+- 本项目为个人自用的第三方图形界面工具，与 OpenAI 及 Loongphy 无官方关联。
