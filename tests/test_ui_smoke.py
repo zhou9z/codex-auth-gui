@@ -17,7 +17,13 @@ from app.core.codex_client import CodexClientController, CodexClientInfo
 from app.core.service import AccountService
 from app.core.settings import AppSettings, SettingsStore
 from app.ui import theme as theme_mod
-from app.ui.dialogs import LoginDialog, RenameDialog, RemoveConfirmDialog, SwitchSuccessDialog
+from app.ui.dialogs import (
+    LoginDialog,
+    RenameDialog,
+    RemoveConfirmDialog,
+    ResetCreditConfirmDialog,
+    SwitchSuccessDialog,
+)
 from app.ui.main_window import MainWindow
 from app.ui.pages.accounts import AccountListRow
 from tests.conftest import build_fake_codex_home, make_account_doc
@@ -112,8 +118,16 @@ def test_overview_renders_fake_accounts(app_env, qapp):
     assert "剩余 75%" in card0_texts
     assert "剩余 60%" in card0_texts
     assert any("重置于" in text for text in card0_texts)
+    assert "可用重置：2 次" in card0_texts
+    assert any(text.startswith("最早到期：") and "后到期" in text for text in card0_texts)
+    card1_texts = [label.text() for label in overview._cards[1].findChildren(QLabel)]
+    assert "可用重置：0 次" in card1_texts
+    assert overview._cards[0].reset_btn.isEnabled() is True
+    assert overview._cards[1].reset_btn.isEnabled() is False
     card2_texts = [label.text() for label in overview._cards[2].findChildren(QLabel)]
     assert card2_texts.count("未知") >= 2
+    assert "可用重置：未知" in card2_texts
+    assert overview._cards[2].reset_btn.isEnabled() is False
     assert "0.4.1" in overview.cli_label.text()
     assert "数据更新于" in overview.updated_label.text()
     assert overview.status_label.text() == "就绪"
@@ -134,9 +148,19 @@ def test_navigation_and_accounts_page(app_env, qapp):
     assert "工作号" in row_texts
     assert "work@example.com" in row_texts
     assert "Plus" in row_texts
-    # 未设置昵称的账号明确提示
+    assert "2 次" in row_texts
+    assert rows[0].reset_btn.isEnabled() is True
+    assert "重置额度" in rows[0].reset_btn.toolTip()
+    # 未设置昵称的账号明确提示；无可用重置额度时按钮禁用
     row2_texts = [label.text() for label in rows[1].findChildren(QLabel)]
     assert any("未设置昵称" in text for text in row2_texts)
+    assert "0 次" in row2_texts
+    assert rows[1].reset_btn.isEnabled() is False
+    # 没有重置额度数据时显示“未知”，不编造为 0
+    row3_texts = [label.text() for label in rows[2].findChildren(QLabel)]
+    assert "可用重置" in row3_texts
+    assert "未知" in row3_texts
+    assert rows[2].reset_btn.isEnabled() is False
     for key in ("backup", "settings", "about", "overview"):
         window._navigate(key)
         qapp.processEvents()
@@ -251,6 +275,102 @@ def test_dialogs_basic_state(app_env, qapp):
     switch2 = SwitchSuccessDialog(account, client_running=False, headline="新账号已添加并设为当前账号", parent=window)
     switch2._choose("launch")
     assert switch2.choice == "launch"
+
+    # 使用重置额度需要勾选二次确认
+    reset_dialog = ResetCreditConfirmDialog(account, window)
+    reset_texts = [label.text() for label in reset_dialog.findChildren(QLabel)]
+    assert any("可用重置额度：2 次" in text for text in reset_texts)
+    assert any("最早到期：" in text for text in reset_texts)
+    assert reset_dialog.checkbox.isEnabled() is True
+    assert reset_dialog.confirm_btn.isEnabled() is False
+    reset_dialog.checkbox.setChecked(True)
+    assert reset_dialog.confirm_btn.isEnabled() is True
+    reset_dialog._confirm()
+    assert reset_dialog.result() == reset_dialog.DialogCode.Accepted
+
+    no_credit_account = controller.state.accounts.accounts[1]
+    reset_none = ResetCreditConfirmDialog(no_credit_account, window)
+    assert reset_none.checkbox.isEnabled() is False
+    assert reset_none.confirm_btn.isEnabled() is False
+    reset_none.checkbox.setChecked(True)
+    reset_none._confirm()
+    assert reset_none.result() != reset_none.DialogCode.Accepted
+
+    unknown_credit_account = controller.state.accounts.accounts[2]
+    reset_unknown = ResetCreditConfirmDialog(unknown_credit_account, window)
+    assert reset_unknown.checkbox.isEnabled() is False
+    assert reset_unknown.confirm_btn.isEnabled() is False
+
+
+def test_manual_reset_flow_updates_state_and_shows_result(app_env, qapp, monkeypatch):
+    controller, window, theme_manager, store, codex_home, fake_cli = app_env
+    infos: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        "app.ui.main_window.show_info",
+        lambda parent, title, message, detail="": infos.append((title, message)),
+    )
+    failures: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        "app.ui.main_window.show_error",
+        lambda parent, title, message, detail="": failures.append((title, message)),
+    )
+    succeeded: list = []
+    controller.reset_succeeded.connect(lambda account, result: succeeded.append((account, result)))
+
+    account = controller.state.accounts.find("user-1::acct-1")
+    assert controller.reset_account(account) is True
+    # 操作进行中再次触发会被拒绝（串行化）
+    assert controller.reset_account(account) is False
+    assert _wait_until(
+        qapp,
+        lambda: len(succeeded) == 1
+        and controller.state.operation is None
+        and not controller.state.refreshing
+        and len(controller.state.accounts.find("user-1::acct-1").usage.available_reset_cards) == 1,
+        timeout=8,
+    )
+    controller.cli_runner.wait_idle(3000)
+    qapp.processEvents()
+
+    assert not failures
+    state = fake_cli.read_state()
+    assert state["last_reset"] == {
+        "selector": "user-1::acct-1",
+        "credit_id": "credit-soon",
+        "outcome": "reset",
+    }
+    result = succeeded[0][1]
+    assert result.outcome == "reset"
+    assert result.remaining_credits == 1
+    assert infos and infos[0][0] == "重置额度结果"
+    assert "剩余可用重置额度：1 次" in infos[0][1]
+    # 总览卡片已随自动刷新更新为 1 次
+    card = next(c for c in window.pages["overview"]._cards if c.account.account_key == "user-1::acct-1")
+    card_texts = [label.text() for label in card.findChildren(QLabel)]
+    assert "可用重置：1 次" in card_texts
+    assert card.reset_btn.isEnabled() is True
+
+
+def test_manual_reset_error_reports_friendly_message(app_env, qapp, monkeypatch, fake_cli):
+    controller, window, *_ = app_env
+    monkeypatch.setattr("app.ui.main_window.show_error", lambda *args, **kwargs: None)
+    monkeypatch.setattr("app.ui.main_window.show_info", lambda *args, **kwargs: None)
+    fake_cli.update_behavior(reset_error="nothing_to_reset")
+    failures: list[tuple[str, str]] = []
+    controller.operation_failed.connect(lambda title, message, detail: failures.append((title, message)))
+    account = controller.state.accounts.find("user-1::acct-1")
+    assert controller.reset_account(account) is True
+    assert _wait_until(
+        qapp, lambda: len(failures) == 1 and controller.state.operation is None, timeout=6
+    )
+    controller.cli_runner.wait_idle(3000)
+    qapp.processEvents()
+    assert failures[0][0] == "使用重置额度失败"
+    assert "无需重置" in failures[0][1]
+    # 失败时不改变激活账号与额度卡片
+    state = fake_cli.read_state()
+    assert state["active_account_key"] == "user-1::acct-1"
+    assert "last_reset" not in state
 
 
 def test_quota_recovery_notification_signal(app_env, qapp):

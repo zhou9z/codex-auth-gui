@@ -115,6 +115,46 @@ def test_remove_accounts(fake_cli):
     assert exc_info.value.code == "selector_resolution_failed"
 
 
+def test_reset_account_json(fake_cli):
+    result = fake_cli.client.reset_account("user-1::acct-1")
+    assert result.outcome == "reset"
+    assert result.remaining_credits == 1
+    assert result.account is not None
+    assert result.account.account_key == "user-1::acct-1"
+    assert result.next_expires_at is not None
+    state = fake_cli.read_state()
+    # 使用稳定的 account_key，并由 CLI 选择最早到期的可用卡
+    assert state["last_reset"] == {
+        "selector": "user-1::acct-1",
+        "credit_id": "credit-soon",
+        "outcome": "reset",
+    }
+    account = next(a for a in state["accounts"] if a["account_key"] == "user-1::acct-1")
+    assert account["usage"]["reset_credits"] == 1
+    assert [c["id"] for c in account["usage"]["reset_credit"]] == ["credit-late"]
+
+
+def test_reset_already_redeemed_counts_as_success(fake_cli):
+    fake_cli.update_behavior(reset_outcome="already_redeemed")
+    result = fake_cli.client.reset_account("user-1::acct-1")
+    assert result.outcome == "already_redeemed"
+    assert fake_cli.read_state()["last_reset"]["outcome"] == "already_redeemed"
+
+
+def test_reset_errors_are_mapped(fake_cli):
+    for code, expected in (
+        ("no_reset_credit", "没有可用的重置额度"),
+        ("reset_credit_not_found", "未找到指定的重置额度卡片"),
+        ("nothing_to_reset", "无需重置"),
+        ("reset_failed", "重置额度请求失败"),
+    ):
+        fake_cli.update_behavior(reset_error=code)
+        with pytest.raises(CliExecutionError) as exc_info:
+            fake_cli.client.reset_account("user-1::acct-1")
+        assert exc_info.value.code == code
+        assert expected in exc_info.value.user_message()
+
+
 def test_alias_set_and_clear(fake_cli):
     output = fake_cli.client.set_alias("user-2::acct-2", "个人号")
     assert "Alias set" in output

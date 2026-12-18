@@ -15,8 +15,16 @@ from PySide6.QtWidgets import (
 )
 
 from ...controller import AppController
-from ...core.models import Account, UsageWindow, format_percent, quota_level
-from ..dialogs import RemoveConfirmDialog, RenameDialog
+from ...core.models import (
+    Account,
+    UsageInfo,
+    UsageWindow,
+    format_percent,
+    format_reset_count,
+    format_reset_credit_expiry,
+    quota_level,
+)
+from ..dialogs import RemoveConfirmDialog, RenameDialog, ResetCreditConfirmDialog
 from ..widgets import (
     Avatar,
     Badge,
@@ -32,8 +40,9 @@ from . import BasePage
 from .overview import clear_layout, display_parts
 
 _LEVEL_COLOR = {"good": "success", "low": "warning", "critical": "danger", "unknown": "muted"}
-_QUOTA_COL_WIDTH = 86
-_ACTION_COL_WIDTH = 150
+_QUOTA_COL_WIDTH = 76
+_RESET_COL_WIDTH = 62
+_ACTION_COL_WIDTH = 176
 
 
 class AccountListRow(Card):
@@ -44,7 +53,7 @@ class AccountListRow(Card):
         now = time.time()
 
         row = QHBoxLayout()
-        row.setSpacing(10)
+        row.setSpacing(8)
         row.addWidget(Avatar(account.display_name, 36), 0, Qt.AlignmentFlag.AlignVCenter)
 
         title, subtitle = display_parts(account)
@@ -64,6 +73,7 @@ class AccountListRow(Card):
 
         row.addWidget(self._quota_cell(account.usage.primary, now, "5 小时额度"), 0)
         row.addWidget(self._quota_cell(account.usage.secondary, now, "每周额度"), 0)
+        row.addWidget(self._reset_cell(account.usage, now), 0)
 
         busy = bool(controller.state.operation) or controller.state.refreshing
         actions = QHBoxLayout()
@@ -79,6 +89,17 @@ class AccountListRow(Card):
             switch_btn = make_button("切换", icon_name="switch", variant="primary", size="sm", on_click=self._switch)
             switch_btn.setEnabled(not busy and controller.state.cli_ready)
             actions.addWidget(switch_btn)
+        reset_count = account.usage.available_reset_count
+        reset_available = reset_count is not None and reset_count > 0
+        if reset_available:
+            reset_tip = "使用 1 次重置额度（需二次确认）"
+        elif reset_count == 0:
+            reset_tip = "没有可用的重置额度"
+        else:
+            reset_tip = "暂未获取到可用重置额度信息，请先刷新数据"
+        self.reset_btn = IconButton("reset", reset_tip, on_click=self._reset)
+        self.reset_btn.setEnabled(not busy and controller.state.cli_ready and reset_available)
+        actions.addWidget(self.reset_btn)
         rename_btn = IconButton("edit", "修改昵称", on_click=self._rename)
         rename_btn.setEnabled(not busy and controller.state.cli_ready)
         remove_btn = IconButton("trash", "移除账号", tone="danger", variant="danger", on_click=self._remove)
@@ -116,6 +137,33 @@ class AccountListRow(Card):
         box.addWidget(value)
         return wrap
 
+    @staticmethod
+    def _reset_cell(usage: UsageInfo, now: float) -> QWidget:
+        count = usage.available_reset_count
+        wrap = QWidget()
+        wrap.setFixedWidth(_RESET_COL_WIDTH)
+        box = QVBoxLayout(wrap)
+        box.setContentsMargins(0, 0, 0, 0)
+        box.setSpacing(2)
+        box.addWidget(make_label("可用重置", "muted"))
+        if count is None:
+            text, color, tip = "未知", "muted", "暂未获取到可用重置额度信息，请先刷新数据"
+        elif count <= 0:
+            text, color, tip = "0 次", "muted", "没有可用的重置额度"
+        else:
+            text, color = format_reset_count(count), "warning"
+            earliest = usage.next_reset_credit
+            if earliest is not None:
+                expiry = format_reset_credit_expiry(earliest.expires_at, now)
+                tip = f"可用重置额度：{count} 次\n最早到期：{expiry}"
+            else:
+                tip = f"可用重置额度：{count} 次\n最早到期：未知"
+        value = make_label(text, "value")
+        value.setProperty("color", color)
+        value.setToolTip(tip)
+        box.addWidget(value)
+        return wrap
+
     def _switch(self) -> None:
         self.controller.switch_to_account(self.account.account_key)
 
@@ -128,6 +176,11 @@ class AccountListRow(Card):
         dialog = RemoveConfirmDialog(self.account, self.window())
         if dialog.exec() == QDialog.DialogCode.Accepted:
             self.controller.remove_account(self.account)
+
+    def _reset(self) -> None:
+        dialog = ResetCreditConfirmDialog(self.account, self.window())
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            self.controller.reset_account(self.account)
 
 
 class AccountsPage(BasePage):
@@ -176,13 +229,16 @@ class AccountsPage(BasePage):
         self.column_header = QWidget()
         header_row = QHBoxLayout(self.column_header)
         header_row.setContentsMargins(14, 0, 14, 0)
-        header_row.setSpacing(10)
+        header_row.setSpacing(8)
         header_row.addSpacing(36)
         header_row.addWidget(make_label("账号", "muted"), 1)
         for text in ("5 小时额度", "每周额度"):
             col = make_label(text, "muted")
             col.setFixedWidth(_QUOTA_COL_WIDTH)
             header_row.addWidget(col)
+        reset_head = make_label("可用重置", "muted")
+        reset_head.setFixedWidth(_RESET_COL_WIDTH)
+        header_row.addWidget(reset_head)
         action_head = make_label("操作", "muted")
         action_head.setFixedWidth(_ACTION_COL_WIDTH)
         action_head.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)

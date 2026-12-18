@@ -6,7 +6,7 @@ from dataclasses import dataclass
 
 from .cli import CliClient, find_codex_cli, query_codex_login_status
 from .errors import CliExecutionError
-from .models import AccountList, LoginStatus, RemoveResult, SwitchResult
+from .models import AccountList, LoginStatus, RemoveResult, ResetResult, SwitchResult
 
 
 @dataclass(frozen=True)
@@ -45,6 +45,9 @@ class AccountService:
 
     def remove(self, account_key: str) -> RemoveResult:
         return self.client.remove_account(account_key)
+
+    def reset(self, account_key: str) -> ResetResult:
+        return self.client.reset_account(account_key)
 
     def set_alias(self, account_key: str, alias: str) -> str:
         return self.client.set_alias(account_key, alias)

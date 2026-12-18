@@ -25,6 +25,7 @@ from .core.models import (
     LoginStatus,
     QuotaRecovery,
     RemoveResult,
+    ResetResult,
     SwitchResult,
     detect_quota_recovery,
 )
@@ -148,6 +149,7 @@ class AppController(QObject):
     switch_succeeded = Signal(object)        # SwitchResult
     account_removed = Signal(object, object)  # Account, RemoveResult
     account_renamed = Signal(object, object)  # Account, str|None
+    reset_succeeded = Signal(object, object)  # Account, ResetResult
     operation_failed = Signal(str, str, str)  # title, message, detail
     client_action_done = Signal(str, bool, str)  # action, ok, message
     quota_recovered = Signal(object)         # QuotaRecovery
@@ -533,6 +535,27 @@ class AppController(QObject):
             self._fail("移除账号失败", exc)
 
         self.cli_runner.submit(lambda: service.remove(account.account_key), on_success, on_error)
+        return True
+
+    # -- 手动使用重置额度 ---------------------------------------------------
+
+    def reset_account(self, account: Account) -> bool:
+        """消费该账号最早过期的 1 张重置额度卡；仅由手动确认后调用。"""
+        if not self._begin_operation("正在使用重置额度…"):
+            return False
+        service = self.service
+        assert service is not None
+
+        def on_success(result: ResetResult) -> None:
+            self._finish_operation()
+            self.reset_succeeded.emit(account, result)
+            self.refresh_async(manual=False)
+
+        def on_error(exc: BaseException) -> None:
+            self._finish_operation()
+            self._fail("使用重置额度失败", exc)
+
+        self.cli_runner.submit(lambda: service.reset(account.account_key), on_success, on_error)
         return True
 
     # -- 登录流程独占锁 ---------------------------------------------------

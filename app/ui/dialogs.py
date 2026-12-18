@@ -33,7 +33,14 @@ from PySide6.QtWidgets import (
 from .. import APP_NAME
 from ..core.backup import RestorePreview, format_size
 from ..core.cli import CliClient, decode_output, process_command, strip_ansi
-from ..core.models import Account, SwitchResult, format_local, format_plan
+from ..core.models import (
+    Account,
+    SwitchResult,
+    format_local,
+    format_plan,
+    format_reset_count,
+    format_reset_credit_expiry,
+)
 from ..core.redaction import redact_text
 from . import icons
 from .widgets import (
@@ -196,6 +203,80 @@ class RemoveConfirmDialog(QDialog):
 
     def _confirm(self) -> None:
         if self.checkbox.isChecked():
+            self.accept()
+
+
+# ---------------------------------------------------------------------------
+# 使用重置额度确认（需勾选确认，二次确认）
+# ---------------------------------------------------------------------------
+
+class ResetCreditConfirmDialog(QDialog):
+    """手动使用重置额度前的二次确认；不勾选确认项无法继续。"""
+
+    def __init__(self, account: Account, parent: QWidget | None = None):
+        super().__init__(parent)
+        _dialog_title_bar(self, "使用重置额度")
+        self.setModal(True)
+        self.setMinimumWidth(480)
+        self._account = account
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(22, 20, 22, 18)
+        layout.setSpacing(12)
+
+        header = QHBoxLayout()
+        header.setSpacing(10)
+        header.addWidget(Avatar(account.display_name, 36))
+        info = QVBoxLayout()
+        info.setSpacing(2)
+        info.addWidget(make_label(account.display_name, "cardTitle"))
+        info.addWidget(make_label(account.email or "（无邮箱）", "small"))
+        header.addLayout(info, 1)
+        layout.addLayout(header)
+
+        count = account.usage.available_reset_count
+        can_redeem = count is not None and count > 0
+        now = time.time()
+        card = Card(padding=12, spacing=4)
+        count_label = make_label(f"可用重置额度：{format_reset_count(count)}", "secondary")
+        count_label.setProperty("color", "warning" if can_redeem else "muted")
+        card.vbox.addWidget(count_label)
+        earliest = account.usage.next_reset_credit
+        expiry_text = format_reset_credit_expiry(earliest.expires_at, now) if earliest is not None else "未知"
+        card.vbox.addWidget(make_label(f"最早到期：{expiry_text}", "muted", wrap=True))
+        card.vbox.addWidget(make_label(f"订阅类型：{format_plan(account.plan)}", "muted"))
+        layout.addWidget(card)
+
+        warn_text = (
+            f"将调用 codex-auth reset，为 {account.display_name} 消耗 1 张最早过期的重置额度卡，"
+            "以重置该账号的用量限制。\n"
+            "该操作会修改服务端账号状态，消耗后通常不可撤销，请确认确实需要后再继续。\n"
+            "只影响该账号，不会切换账号，也不会修改历史对话或工作区数据。"
+        )
+        layout.addWidget(Banner(warn_text, tone="warning"))
+
+        self.checkbox = QCheckBox("我确认消耗 1 次重置额度（不可撤销）")
+        self.checkbox.setEnabled(can_redeem)
+        layout.addWidget(self.checkbox)
+        if not can_redeem:
+            hint = "没有可用或状态未知的重置额度，无法执行重置。请先刷新数据。"
+            layout.addWidget(make_label(hint, "muted", wrap=True))
+
+        buttons = QHBoxLayout()
+        buttons.addStretch(1)
+        cancel = make_button("取消", variant="ghost", on_click=self.reject)
+        self.confirm_btn = make_button(
+            "确认使用重置额度", icon_name="reset", variant="danger", on_click=self._confirm
+        )
+        self.confirm_btn.setEnabled(False)
+        self.checkbox.toggled.connect(self.confirm_btn.setEnabled)
+        buttons.addWidget(cancel)
+        buttons.addWidget(self.confirm_btn)
+        layout.addLayout(buttons)
+        self._can_redeem = can_redeem
+
+    def _confirm(self) -> None:
+        if self._can_redeem and self.checkbox.isChecked():
             self.accept()
 
 

@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import time
+from datetime import datetime, timezone
 
 from app.core.models import (
     Account,
     AccountList,
+    ResetResult,
+    UsageInfo,
     UsageRefresh,
     UsageWindow,
     detect_quota_recovery,
@@ -16,7 +19,10 @@ from app.core.models import (
     format_plan,
     format_plan_expiry,
     format_reset_at,
+    format_reset_count,
+    format_reset_credit_expiry,
     format_timestamp,
+    parse_iso_timestamp,
     parse_login_status,
     quota_level,
     window_title,
@@ -123,6 +129,79 @@ def test_account_list_from_document():
     assert listing.find("missing") is None
     assert listing.fetched_at == 123.0
     assert listing.source_mode == "api"
+
+
+def test_reset_credit_parsing_and_availability():
+    usage = UsageInfo.from_dict(
+        {
+            "source": "api",
+            "reset_credits": None,
+            "reset_credit": [
+                {"id": "late", "status": "available", "expires_at": "2026-11-05T00:00:00Z", "title": "later"},
+                {"id": "spent", "status": "redeemed", "expires_at": "2026-10-01T00:00:00Z", "title": "spent"},
+                {"id": "soon", "status": "available", "expires_at": "2026-11-01T00:00:00Z", "title": "soon"},
+                {"id": "undated", "status": "available", "expires_at": None, "title": "undated"},
+            ],
+        }
+    )
+    assert usage.available_reset_count == 3
+    assert [card.id for card in usage.available_reset_cards] == ["late", "soon", "undated"]
+    earliest = usage.next_reset_credit
+    assert earliest is not None and earliest.id == "soon"
+
+    # 优先使用服务端计数；缺少卡片明细时仍能显示数量，但到期时间为未知
+    count_only = UsageInfo.from_dict({"source": "api", "reset_credits": 2, "reset_credit": None})
+    assert count_only.available_reset_count == 2
+    assert count_only.available_reset_cards == ()
+    assert count_only.next_reset_credit is None
+
+    # 空列表表示明确没有可用重置额度
+    zero = UsageInfo.from_dict({"source": "api", "reset_credits": None, "reset_credit": []})
+    assert zero.available_reset_count == 0
+    assert zero.next_reset_credit is None
+
+    # 字段缺失时必须是未知，而不是 0
+    unknown = UsageInfo.from_dict({"source": "none"})
+    assert unknown.available_reset_count is None
+    assert unknown.next_reset_credit is None
+    assert UsageInfo.from_dict(None).available_reset_count is None
+
+
+def test_reset_credit_formatting_and_timestamp():
+    assert parse_iso_timestamp("2026-11-01T00:00:00Z") == datetime(2026, 11, 1, tzinfo=timezone.utc).timestamp()
+    assert parse_iso_timestamp("2026-11-01T08:00:00+08:00") == datetime(2026, 11, 1, tzinfo=timezone.utc).timestamp()
+    assert parse_iso_timestamp("not a time") is None
+    assert parse_iso_timestamp(None) is None
+    assert format_reset_count(None) == "未知"
+    assert format_reset_count(0) == "0 次"
+    assert format_reset_count(2) == "2 次"
+    now = datetime(2026, 10, 31, tzinfo=timezone.utc).timestamp()
+    assert format_reset_credit_expiry(None, now) == "未知"
+    future = format_reset_credit_expiry("2026-11-01T00:00:00Z", now)
+    assert "后到期" in future
+    past = format_reset_credit_expiry("2026-10-01T00:00:00Z", now)
+    assert "已过期" in past
+
+
+def test_reset_result_parsing():
+    doc = {
+        "schema_version": 1,
+        "command": "reset",
+        "redeemed": make_account_doc("k1", "a@example.com", "工作号"),
+        "outcome": "reset",
+        "remaining_credits": 1,
+        "next_expires_at": "2026-11-01T00:00:00Z",
+    }
+    result = ResetResult.from_dict(doc)
+    assert result.account is not None and result.account.account_key == "k1"
+    assert result.outcome == "reset"
+    assert result.remaining_credits == 1
+    assert result.next_expires_at == "2026-11-01T00:00:00Z"
+    empty = ResetResult.from_dict({})
+    assert empty.account is None
+    assert empty.outcome == ""
+    assert empty.remaining_credits is None
+    assert empty.next_expires_at is None
 
 
 def test_parse_login_status():

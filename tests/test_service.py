@@ -43,6 +43,9 @@ def test_service_proxy_operations(fake_cli):
     assert fake_cli.read_state()["accounts"][0]["alias"] == "新昵称"
     service.clear_alias("user-1::acct-1")
     assert "alias" not in fake_cli.read_state()["accounts"][0]
+    reset = service.reset("user-1::acct-1")
+    assert reset.outcome == "reset"
+    assert reset.remaining_credits == 1
     removed = service.remove("user-3::acct-3")
     assert len(removed.removed) == 1
 

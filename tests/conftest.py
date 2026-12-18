@@ -7,6 +7,7 @@ import os
 import sys
 import time
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
@@ -59,13 +60,46 @@ def make_account_doc(
     }
 
 
+def _iso_at(epoch: float) -> str:
+    return datetime.fromtimestamp(epoch, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
 def default_state() -> dict:
+    now = int(time.time())
+    work_usage = {
+        "source": "api",
+        "updated_at": now - 60,
+        "primary": {"used_percent": 25, "window_minutes": 300, "resets_at": now + 7200},
+        "secondary": {"used_percent": 40, "window_minutes": 10080, "resets_at": now + 3 * 86400},
+        "credits": {"has_credits": False, "unlimited": False, "balance": "0"},
+        "reset_credits": 2,
+        # 故意把到期晚的排在前面，验证程序/CLI 取最早到期
+        "reset_credit": [
+            {"id": "credit-late", "status": "available", "expires_at": _iso_at(now + 5 * 86400), "title": "较晚"},
+            {"id": "credit-soon", "status": "available", "expires_at": _iso_at(now + 2 * 86400), "title": "较早"},
+        ],
+        "refresh": {"requested": True, "method": "api", "status": "ok", "http_status": None, "error_code": None},
+    }
+    personal_usage = {
+        "source": "api",
+        "updated_at": now - 60,
+        "primary": {"used_percent": 15, "window_minutes": 300, "resets_at": now + 7200},
+        "secondary": {"used_percent": 30, "window_minutes": 10080, "resets_at": now + 3 * 86400},
+        "credits": {"has_credits": False, "unlimited": False, "balance": "0"},
+        "reset_credits": 0,
+        "reset_credit": [],
+        "refresh": {"requested": True, "method": "api", "status": "ok", "http_status": None, "error_code": None},
+    }
     return {
         "active_account_key": "user-1::acct-1",
         "previous_account_key": None,
         "accounts": [
-            make_account_doc("user-1::acct-1", "work@example.com", "工作号", "plus", True, number=1),
-            make_account_doc("user-2::acct-2", "personal@example.com", None, "pro", False, number=2),
+            make_account_doc(
+                "user-1::acct-1", "work@example.com", "工作号", "plus", True, usage=work_usage, number=1
+            ),
+            make_account_doc(
+                "user-2::acct-2", "personal@example.com", None, "pro", False, usage=personal_usage, number=2
+            ),
             make_account_doc(
                 "user-3::acct-3",
                 "backup@example.com",

@@ -25,12 +25,14 @@ from ...core.models import (
     format_percent,
     format_plan_expiry,
     format_reset_at,
+    format_reset_count,
+    format_reset_credit_expiry,
     format_source,
     quota_level,
     window_title,
 )
 from .. import icons
-from ..dialogs import RemoveConfirmDialog, RenameDialog
+from ..dialogs import RemoveConfirmDialog, RenameDialog, ResetCreditConfirmDialog
 from ..widgets import (
     Avatar,
     Badge,
@@ -128,6 +130,34 @@ class AccountQuotaCard(Card):
         info_row.addStretch(1)
         self.vbox.addLayout(info_row)
 
+        reset_count = account.usage.available_reset_count
+        reset_available = reset_count is not None and reset_count > 0
+        reset_col = QVBoxLayout()
+        reset_col.setSpacing(1)
+        reset_title = make_label(f"可用重置：{format_reset_count(reset_count)}", "small")
+        reset_title.setProperty("color", "warning" if reset_available else "muted")
+        reset_col.addWidget(reset_title)
+        earliest_credit = account.usage.next_reset_credit
+        if earliest_credit is not None:
+            expiry_text = format_reset_credit_expiry(earliest_credit.expires_at, now)
+            expiry_label = make_label(f"最早到期：{expiry_text}", "muted")
+            expiry_label.setToolTip(f"最早到期的可用重置额度：{expiry_text}")
+            reset_col.addWidget(expiry_label)
+        elif reset_available:
+            reset_col.addWidget(make_label("最早到期：未知", "muted"))
+        reset_row = QHBoxLayout()
+        reset_row.setSpacing(6)
+        reset_row.addLayout(reset_col, 1)
+        self.reset_btn = make_button("使用重置", icon_name="reset", size="sm", on_click=self._reset)
+        if reset_available:
+            self.reset_btn.setToolTip("手动使用 1 次最早过期的重置额度（需二次确认）")
+        elif reset_count == 0:
+            self.reset_btn.setToolTip("没有可用的重置额度")
+        else:
+            self.reset_btn.setToolTip("暂未获取到可用重置额度信息，请先刷新数据")
+        reset_row.addWidget(self.reset_btn, 0, Qt.AlignmentFlag.AlignVCenter)
+        self.vbox.addLayout(reset_row)
+
         warning = account.login_warning()
         if warning:
             warn_row = QHBoxLayout()
@@ -144,6 +174,7 @@ class AccountQuotaCard(Card):
         btn_row.setSpacing(6)
         operation = controller.state.operation
         busy = bool(operation) or controller.state.refreshing
+        self.reset_btn.setEnabled(reset_available and not busy and controller.state.cli_ready)
         if account.active:
             switch_btn = make_button("当前使用中", icon_name="check", size="sm")
             switch_btn.setEnabled(False)
@@ -224,6 +255,11 @@ class AccountQuotaCard(Card):
         dialog = RemoveConfirmDialog(self.account, self.window())
         if dialog.exec() == QDialog.DialogCode.Accepted:
             self.controller.remove_account(self.account)
+
+    def _reset(self) -> None:
+        dialog = ResetCreditConfirmDialog(self.account, self.window())
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            self.controller.reset_account(self.account)
 
 
 def _reset_text(window: UsageWindow | None, now: float) -> str:

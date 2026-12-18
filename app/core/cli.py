@@ -30,6 +30,7 @@ from .models import (
     AccountList,
     LoginStatus,
     RemoveResult,
+    ResetResult,
     SwitchResult,
     parse_login_status,
 )
@@ -431,6 +432,19 @@ class CliClient:
             removed=tuple(removed),
             new_active_account_key=new_active if isinstance(new_active, str) else None,
         )
+
+    def reset_account(self, account_key: str, timeout: float | None = None) -> ResetResult:
+        """手动使用最早过期的 1 张重置额度卡（唯一会修改服务端状态的调用）。"""
+        doc, _ = self.run_json(
+            ["reset", account_key, "--json"],
+            timeout=timeout if timeout is not None else 45.0,
+        )
+        if doc.get("command") != "reset":
+            raise VersionIncompatibleError(
+                message="codex-auth 返回了非预期的文档类型，可能版本不兼容",
+                detail=str(doc)[:400],
+            )
+        return ResetResult.from_dict(doc)
 
     def _run_plain(self, args: list[str], timeout: float, error_code: str) -> str:
         result = self.run(args, timeout=timeout)

@@ -7,7 +7,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any
 
 
@@ -141,6 +141,41 @@ def format_source(source: str | None) -> str:
     }.get(source or "", "未知")
 
 
+def parse_iso_timestamp(value: Any) -> float | None:
+    """解析 ISO 8601 时间戳（如 2026-11-01T00:00:00Z）为 Unix 秒；失败返回 None。"""
+    text = _as_str(value)
+    if not text:
+        return None
+    try:
+        parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    try:
+        return parsed.timestamp()
+    except (OverflowError, OSError, ValueError):
+        return None
+
+
+def format_reset_count(count: int | None) -> str:
+    """可用重置额度数量：未知不显示为 0。"""
+    if count is None:
+        return "未知"
+    return f"{count} 次"
+
+
+def format_reset_credit_expiry(expires_at: str | None, now: float) -> str:
+    """把重置额度卡的 ISO 到期时间格式化为本地时间 + 相对剩余时长。"""
+    ts = parse_iso_timestamp(expires_at)
+    if ts is None:
+        return "未知"
+    local = format_local(ts, "%Y-%m-%d %H:%M") or "未知"
+    if ts <= now:
+        return f"{local}（已过期，数据待刷新）"
+    return f"{local}（{format_duration(ts - now)}后到期）"
+
+
 def quota_level(remaining: float | None) -> str:
     """额度等级：good（充足）/ low（较低）/ critical（即将用尽）/ unknown。"""
     if remaining is None:
@@ -246,6 +281,35 @@ class UsageRefresh:
 
 
 @dataclass(frozen=True)
+class ResetCreditCard:
+    """一张重置额度卡（reset credit）。expires_at 为 CLI 返回的 ISO 8601 字符串。"""
+
+    id: str | None = None
+    status: str | None = None
+    expires_at: str | None = None
+    title: str | None = None
+
+    @classmethod
+    def from_dict(cls, data: Any) -> "ResetCreditCard | None":
+        if not isinstance(data, dict):
+            return None
+        return cls(
+            id=_as_str(data.get("id")),
+            status=_as_str(data.get("status")),
+            expires_at=_as_str(data.get("expires_at")),
+            title=_as_str(data.get("title")),
+        )
+
+    @property
+    def is_available(self) -> bool:
+        return (self.status or "").strip().lower() == "available"
+
+    @property
+    def expires_timestamp(self) -> float | None:
+        return parse_iso_timestamp(self.expires_at)
+
+
+@dataclass(frozen=True)
 class UsageInfo:
     source: str = "none"
     updated_at: int | None = None
@@ -255,6 +319,7 @@ class UsageInfo:
     has_credits: bool | None = None
     unlimited_credits: bool | None = None
     reset_credits: int | None = None
+    reset_credit_cards: tuple[ResetCreditCard, ...] | None = None
     refresh: UsageRefresh = field(default_factory=UsageRefresh)
 
     @classmethod
@@ -262,6 +327,15 @@ class UsageInfo:
         if not isinstance(data, dict):
             return cls()
         credits = data.get("credits") if isinstance(data.get("credits"), dict) else {}
+        raw_cards = data.get("reset_credit")
+        reset_credit_cards: tuple[ResetCreditCard, ...] | None = None
+        if isinstance(raw_cards, list):
+            parsed_cards: list[ResetCreditCard] = []
+            for item in raw_cards:
+                card = ResetCreditCard.from_dict(item)
+                if card is not None:
+                    parsed_cards.append(card)
+            reset_credit_cards = tuple(parsed_cards)
         return cls(
             source=_as_str(data.get("source")) or "none",
             updated_at=_as_int(data.get("updated_at")),
@@ -271,8 +345,36 @@ class UsageInfo:
             has_credits=bool(credits.get("has_credits")) if isinstance(credits.get("has_credits"), bool) else None,
             unlimited_credits=bool(credits.get("unlimited")) if isinstance(credits.get("unlimited"), bool) else None,
             reset_credits=_as_int(data.get("reset_credits")),
+            reset_credit_cards=reset_credit_cards,
             refresh=UsageRefresh.from_dict(data.get("refresh")),
         )
+
+    @property
+    def available_reset_cards(self) -> tuple[ResetCreditCard, ...]:
+        if not self.reset_credit_cards:
+            return ()
+        return tuple(card for card in self.reset_credit_cards if card.is_available)
+
+    @property
+    def available_reset_count(self) -> int | None:
+        """可用重置数量：优先使用服务端计数，其次统计可用卡片；都没有时为 None（未知）。"""
+        if self.reset_credits is not None:
+            return max(0, self.reset_credits)
+        if self.reset_credit_cards is not None:
+            return len(self.available_reset_cards)
+        return None
+
+    @property
+    def next_reset_credit(self) -> ResetCreditCard | None:
+        """最早到期的可用重置卡（仅考虑带有效到期时间的卡）。"""
+        dated: list[tuple[float, ResetCreditCard]] = []
+        for card in self.available_reset_cards:
+            ts = card.expires_timestamp
+            if ts is not None:
+                dated.append((ts, card))
+        if not dated:
+            return None
+        return min(dated, key=lambda pair: pair[0])[1]
 
     @property
     def has_any_snapshot(self) -> bool:
@@ -410,6 +512,34 @@ class SwitchResult:
 class RemoveResult:
     removed: tuple[Account, ...]
     new_active_account_key: str | None = None
+
+
+@dataclass(frozen=True)
+class ResetResult:
+    """`codex-auth reset <selector> --json` 返回文档。"""
+
+    account: Account | None = None
+    outcome: str = ""
+    remaining_credits: int | None = None
+    next_expires_at: str | None = None
+
+    @classmethod
+    def from_dict(cls, doc: Any) -> "ResetResult":
+        if not isinstance(doc, dict):
+            return cls()
+        raw_account = doc.get("redeemed")
+        account: Account | None = None
+        if isinstance(raw_account, dict) and raw_account:
+            try:
+                account = Account.from_dict(raw_account)
+            except ValueError:
+                account = None
+        return cls(
+            account=account,
+            outcome=_as_str(doc.get("outcome")) or "",
+            remaining_credits=_as_int(doc.get("remaining_credits")),
+            next_expires_at=_as_str(doc.get("next_expires_at")),
+        )
 
 
 @dataclass(frozen=True)

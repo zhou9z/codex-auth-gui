@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import time
+
 from PySide6.QtCore import QTimer, Qt
 from PySide6.QtWidgets import (
     QApplication,
@@ -17,7 +19,7 @@ from PySide6.QtWidgets import (
 
 from .. import APP_NAME, __version__
 from ..controller import AppController
-from ..core.models import format_percent
+from ..core.models import format_percent, format_reset_credit_expiry
 from ..core.settings import AppSettings
 from . import icons
 from . import theme as theme_mod
@@ -135,6 +137,7 @@ class MainWindow(QMainWindow):
         controller.switch_succeeded.connect(self._on_switch_succeeded)
         controller.account_removed.connect(self._on_account_removed)
         controller.account_renamed.connect(self._on_account_renamed)
+        controller.reset_succeeded.connect(self._on_reset_succeeded)
         controller.operation_failed.connect(self._on_operation_failed)
         controller.client_action_done.connect(self._on_client_action_done)
         controller.quota_recovered.connect(self._on_quota_recovered)
@@ -328,6 +331,27 @@ class MainWindow(QMainWindow):
             self.show_toast(f"已更新账号昵称：{alias}")
         else:
             self.show_toast("已清除账号昵称")
+
+    def _on_reset_succeeded(self, account, result) -> None:
+        accounts = self.controller.state.accounts
+        current = accounts.find(account.account_key) if accounts is not None else None
+        if current is not None:
+            account = current
+        if result.outcome == "already_redeemed":
+            lines = ["该重置额度此前已被兑换（already_redeemed），本次未重复消耗。"]
+        else:
+            lines = [f"已为 {account.display_name} 使用 1 次重置额度。"]
+        if result.remaining_credits is not None:
+            lines.append(f"剩余可用重置额度：{result.remaining_credits} 次")
+        else:
+            lines.append("剩余可用重置额度：未知")
+        if result.next_expires_at:
+            expiry = format_reset_credit_expiry(result.next_expires_at, time.time())
+            lines.append(f"下一张最早到期：{expiry}")
+        elif result.remaining_credits == 0:
+            lines.append("已没有剩余的重置额度卡。")
+        lines.append("正在刷新账号列表以同步最新状态；若额度显示未更新，请稍后手动刷新。")
+        show_info(self, "重置额度结果", "\n".join(lines))
 
     def _on_operation_failed(self, title: str, message: str, detail: str) -> None:
         show_error(self, title, message, detail)

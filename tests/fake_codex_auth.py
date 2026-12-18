@@ -147,6 +147,67 @@ def main() -> None:
             "removed": [public_account(r, state.get("active_account_key")) for r in removed],
             "new_active_account_key": state.get("active_account_key"),
         })
+    elif cmd == "reset":
+        if "--json" not in args:
+            print("usage error", file=sys.stderr)
+            sys.exit(2)
+        if behavior.get("reset_error"):
+            err(behavior["reset_error"], f"simulated reset error {behavior['reset_error']}")
+        selectors: list[str] = []
+        credit_id: str | None = None
+        idx = 1
+        while idx < len(args):
+            arg = args[idx]
+            if arg == "--credit":
+                credit_id = args[idx + 1] if idx + 1 < len(args) else None
+                idx += 2
+                continue
+            if arg.startswith("--"):
+                idx += 1
+                continue
+            selectors.append(arg)
+            idx += 1
+        selector = selectors[0] if selectors else ""
+        target = find_account(state, selector)
+        if target is None:
+            err("account_not_found", f'no account matches "{selector}"')
+        usage = target.setdefault("usage", {})
+        cards = usage.get("reset_credit")
+        if not isinstance(cards, list):
+            cards = []
+        available = [c for c in cards if isinstance(c, dict) and c.get("status") == "available"]
+        if credit_id is not None:
+            available = [c for c in available if c.get("id") == credit_id]
+        if not available:
+            err("reset_credit_not_found" if credit_id else "no_reset_credit", "no available reset credit")
+        chosen = sorted(available, key=lambda c: (c.get("expires_at") is None, c.get("expires_at") or ""))[0]
+        outcome = behavior.get("reset_outcome") or "reset"
+        remaining_cards = [c for c in cards if c is not chosen]
+        usage["reset_credit"] = remaining_cards
+        usage["reset_credits"] = sum(
+            1 for c in remaining_cards if isinstance(c, dict) and c.get("status") == "available"
+        )
+        next_cards = sorted(
+            [
+                c
+                for c in remaining_cards
+                if isinstance(c, dict) and c.get("status") == "available" and c.get("expires_at")
+            ],
+            key=lambda c: c.get("expires_at") or "",
+        )
+        remaining_credits = sum(
+            1 for c in remaining_cards if isinstance(c, dict) and c.get("status") == "available"
+        )
+        state["last_reset"] = {"selector": selector, "credit_id": chosen.get("id"), "outcome": outcome}
+        save_state(state)
+        emit({
+            "schema_version": 1,
+            "command": "reset",
+            "redeemed": public_account(target, state.get("active_account_key")),
+            "outcome": outcome,
+            "remaining_credits": max(0, remaining_credits),
+            "next_expires_at": next_cards[0]["expires_at"] if next_cards else None,
+        })
     elif cmd == "alias":
         if len(args) < 3 or args[1] not in ("set", "clear"):
             print("usage error", file=sys.stderr)
