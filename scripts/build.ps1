@@ -24,19 +24,31 @@ if ($LASTEXITCODE -ne 0) { exit 1 }
 $icon = Join-Path $root "app\resources\logo.ico"
 $data = "app\resources;app\resources"
 $entry = Join-Path $root "run.py"
+$translations = Join-Path $root ".venv\Lib\site-packages\PySide6\translations"
+
+$pyiArgs = @(
+    "-m", "PyInstaller",
+    "--noconfirm", "--clean", "--onefile", "--windowed",
+    "--name", "CodexAuthGUI",
+    "--icon", $icon,
+    "--add-data", $data,
+    "--paths", $root,
+    "--exclude-module", "tkinter",
+    "--exclude-module", "pytest",
+    "--exclude-module", "PIL"
+)
+if (Test-Path $translations) {
+    $pyiArgs += @("--add-data", "$translations;PySide6\translations")
+}
+$pyiArgs += $entry
 
 Write-Host "开始 PyInstaller 打包（onefile / windowed）..."
-& $venvPython -m PyInstaller `
-    --noconfirm --clean --onefile --windowed `
-    --name CodexAuthGUI `
-    --icon $icon `
-    --add-data $data `
-    --paths $root `
-    --exclude-module tkinter `
-    --exclude-module pytest `
-    --exclude-module PIL `
-    $entry
-if ($LASTEXITCODE -ne 0) {
+$pyiOut = Join-Path $env:TEMP "codex_auth_gui_pyinstaller_out.txt"
+$pyiErr = Join-Path $env:TEMP "codex_auth_gui_pyinstaller_err.txt"
+$proc = Start-Process -FilePath $venvPython -ArgumentList $pyiArgs -NoNewWindow -Wait -PassThru `
+    -RedirectStandardOutput $pyiOut -RedirectStandardError $pyiErr
+if ($proc.ExitCode -ne 0) {
+    if (Test-Path $pyiErr) { Get-Content $pyiErr -Tail 40 }
     Write-Host "打包失败。" -ForegroundColor Red
     exit 1
 }

@@ -8,6 +8,7 @@
 
 - 原项目：<https://github.com/Loongphy/codex-auth>
 - JSON 接口文档：<https://github.com/Loongphy/codex-auth/blob/main/docs/json-api.md>
+- 日抛价格数据来源：[PriceAI](https://priceai.cc/products/chatgpt-plus)（开源仓库：[dimthink/PriceAI](https://github.com/dimthink/PriceAI)）
 - 本仓库地址：<https://github.com/zhou9z/codex-auth-gui>
 - 开发提示词：[docs/PROMPT.md](docs/PROMPT.md)
 - 当前适配版本：`codex-auth 0.4.1`（`schema_version = 1`）
@@ -101,7 +102,7 @@
 - 若 `config.toml` / `AGENTS.md` 中检测到疑似密钥/令牌字段，对应类别**默认不勾选**并显示警告；只有用户显式勾选才会纳入备份。
 - 备份包含 `manifest.json`（每个文件的大小、SHA-256、类别、SQLite 完整性检查结果等）。
 - 支持查看备份时间、大小、路径；支持**完整性校验**（缺失/大小不一致/SHA-256/SQLite `quick_check`/清单外多余文件）。
-- 恢复必须经过**预览与显式确认**：展示新增/覆盖/跳过明细，要求勾选风险确认；若 Codex 客户端正在运行则禁止恢复。
+- 恢复必须经过**预览与显式确认**：展示新增/覆盖/跳过明细，要求勾选确认项；若 Codex 客户端正在运行则禁止恢复。
 - 恢复前自动为当前工作区创建一份“恢复前安全备份”；恢复时只覆盖/补齐备份中列出的文件，工作区中额外的历史文件会保留；同时清理被恢复 SQLite 数据库对应的旧 `-wal`/`-shm`。
 - 恢复只处理清单内的允许类别，受保护路径、路径穿越与未知类别会被拒绝；登录凭证不纳入备份与恢复范围。
 - 界面明确提示**账号隔离机制**：Codex 按登录账号隔离显示历史对话，原有历史数据保留在原处；本工具只读取工作区用于备份，会话归属与历史对话保持原样。
@@ -114,9 +115,38 @@
 - 可选开机自启动（写入当前用户 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`）。
 - 可选额度恢复通知：检测到 5 小时/每周额度重置恢复时弹出系统通知。
 
-### 6. 界面
+### 6. 全中文提示与报错
 
-- 左侧导航：总览、账号管理、工作区备份、设置、关于。
+- 界面文案、对话框、托盘菜单、状态提示与错误提示均为简体中文。
+- `codex-auth` 返回的英文错误信息（如无匹配账号、无可用重置额度、参数错误、超时、连接重置、未登录等）会转换为对应中文提示。
+- 用量刷新失败时用中文说明原因（超时、网络请求失败、登录凭证失效、HTTP 状态码等），原始诊断信息写入脱敏日志。
+- Qt 标准按钮与文件对话框加载自带中文翻译（`qtbase_zh_CN`），随 EXE 一并打包。
+
+### 7. 敏感信息打码
+
+- 左侧边栏底部提供“敏感信息打码”开关，开启后立即对界面中的账号昵称、邮箱、账号标识与头像生效。
+- 打码方式：先按字符随机替换为其他字符（保持原长度与空白位置），再叠加马赛克像素化遮罩；同一会话内同一文本的随机映射保持一致，关闭开关后恢复原文。
+- 覆盖主页账号卡片、账号列表、托盘菜单与提示、重命名/移除确认/切换成功/重置确认/登录等对话框。
+- 打码状态为会话级，默认关闭，每次启动程序恢复为未打码状态。
+
+### 8. 单窗口检测
+
+- 程序启动时通过本机套接字检测是否已有 Codex Auth GUI 窗口在运行。
+- 若已有窗口，会弹出“已有窗口正在运行”提示框；点击“打开已有窗口”会切换到原来的窗口并置前，不再启动第二个主窗口。
+- 原窗口退出后，新启动的窗口会正常成为主实例。
+
+### 9. 主页日抛账号价格
+
+- 总览页右下角提供紧凑的“日抛账号最低价”卡片，数据来自 [PriceAI](https://priceai.cc/products/chatgpt-plus) 的公开快照接口（Price Radar），当前对应商品为 ChatGPT Plus 试用订阅（日抛账号），价格以人民币展示。
+- **默认关闭**，需要在“设置 → 数据刷新 → 显示日抛账号价格卡片”中手动开启；关闭时隐藏卡片并暂停价格请求。
+- 开启后按设置的间隔自动刷新（可在 1 / 5 / 15 / 30 / 60 分钟中选择，默认 5 分钟）；点击“刷新数据”时也会同时刷新价格。
+- 点击价格卡片会打开浏览器跳转到 <https://priceai.cc/products/chatgpt-plus> 查看实时报价。
+- PriceAI 快照约每 5 分钟更新一次，同一快照复用缓存；刷新间隔过短不会获得更快更新。网络失败或超时显示中文提示，快照过期时标注可能已过期。
+- 关于页与 README 对公开仓库 [dimthink/PriceAI](https://github.com/dimthink/PriceAI) 致谢。
+
+### 10. 界面
+
+- 左侧导航：总览、账号管理、工作区备份、设置、关于；侧边栏底部为“敏感信息打码”开关。
 - 默认深色主题，支持浅色主题与跟随系统；黑、深灰、白为主配色，卡片式布局、细边框、适度圆角。
 - 默认窗口约 1000 × 680，可自由缩放；支持高 DPI。
 - 简体中文界面。
@@ -130,16 +160,19 @@ CodexAuthGUI/
 ├── app/
 │   ├── __init__.py            # 版本与应用名
 │   ├── __main__.py            # python -m app 入口
-│   ├── main.py                # 应用入口（QApplication、主题、托盘、控制器）
+│   ├── main.py                # 应用入口（QApplication、中文翻译、单实例检测、主题、托盘、控制器）
 │   ├── controller.py          # 状态管理、串行任务调度、业务编排
+│   ├── single_instance.py     # 本地套接字单实例检测与窗口唤醒
 │   ├── paths.py               # 资源与数据路径
 │   ├── core/                  # 核心逻辑（不依赖 Qt）
 │   │   ├── cli.py             # codex-auth 探测与调用、JSON 接口解析
-│   │   ├── errors.py          # 异常与中文错误码映射
+│   │   ├── errors.py          # 异常与中文错误码/英文错误信息映射
 │   │   ├── models.py          # JSON 数据模型与格式化
 │   │   ├── service.py         # 账号服务层（API 失败回退本地）
 │   │   ├── codex_client.py    # 官方 Codex 客户端探测/启动/重启
 │   │   ├── backup.py          # 工作区备份、校验、恢复预览与执行
+│   │   ├── privacy.py         # 敏感信息随机替换与映射缓存
+│   │   ├── priceai.py         # PriceAI Price Radar 日抛账号价格客户端
 │   │   ├── settings.py        # 设置持久化与开机自启动
 │   │   ├── redaction.py       # 日志敏感信息脱敏
 │   │   └── logging_setup.py   # 滚动日志（自动脱敏）
@@ -148,15 +181,16 @@ CodexAuthGUI/
 │       ├── theme.py           # 深浅主题配色与全局 QSS
 │       ├── icons.py           # 内联 SVG 图标与主题色绑定
 │       ├── widgets.py         # 卡片、徽章、进度条、开关、流式布局等
-│       ├── dialogs.py         # 重命名/移除确认/切换成功/登录/恢复预览/进度对话框
-│       ├── main_window.py     # 主窗口与全局信号协调
+│       ├── privacy_ui.py      # 马赛克像素化遮罩 QGraphicsEffect
+│       ├── dialogs.py         # 重命名/移除确认/切换成功/登录/已有窗口提示/恢复预览/进度对话框
+│       ├── main_window.py     # 主窗口、打码开关与全局信号协调
 │       ├── tray.py            # 系统托盘
 │       └── pages/
-│           ├── overview.py    # 总览
+│           ├── overview.py    # 总览（含日抛账号最低价卡片）
 │           ├── accounts.py    # 账号管理
 │           ├── backup.py      # 工作区备份
 │           ├── settings_page.py # 设置
-│           └── about.py       # 关于
+│           └── about.py       # 关于（含 PriceAI 致谢与链接）
 ├── scripts/
 │   ├── install.ps1            # 依赖安装脚本
 │   ├── run.ps1                # 一键启动脚本
@@ -191,10 +225,12 @@ CodexAuthGUI/
 | 添加账号 | `codex-auth login` / `codex-auth login --device-auth`（流式显示输出） |
 | 登录状态 | `codex login status`（只解析文字结果，失败显示“未知”） |
 | 启动/重启客户端 | 通过 MSIX `shell:AppsFolder\...!App` 启动官方客户端 |
+| 日抛账号最低价 | `https://data.priceai.cc/latest.json` → 快照 `snapshot_url` 中 `chatgpt-plus` 商品的最低价（PriceAI Price Radar） |
 
 - 所有 CLI 请求通过 `QThreadPool(maxThreadCount=1)` 串行执行，避免并发修改认证状态。
-- 子进程均带超时；超时/退出码/JSON 错误码/版本不兼容均转换为中文提示并写入脱敏日志。
+- 子进程均带超时；超时/退出码/JSON 错误码/版本不兼容/英文错误信息均转换为中文提示并写入脱敏日志。
 - `codex-auth` 列表接口返回的 `schema_version` 必须为 `1`；未知字段会被忽略，未知枚举使用兜底展示。
+- 单实例检测使用当前用户名派生的 `QLocalServer` 名称；第二次启动时通过本地连接发送 `activate` 请求唤醒原窗口。
 
 ---
 
@@ -206,7 +242,7 @@ CodexAuthGUI/
 .\.venv\Scripts\python.exe -m pytest tests -q
 ```
 
-当前覆盖（80 项）：
+当前覆盖（91 项）：
 
 - JSON 契约解析、额度等级、格式化、登录状态、额度恢复检测
 - 重置额度：可用数量/最早到期解析、`reset_credits` 缺失时显示未知、`reset --json` 结果解析、`already_redeemed` 与错误码映射
@@ -215,7 +251,11 @@ CodexAuthGUI/
 - 备份：敏感路径过滤、密钥扫描、默认排除、SQLite WAL 快照、完整性校验、篡改检测
 - 恢复：预览统计、确认前安全检查、受保护路径与路径穿越拦截、恢复前安全备份、额外文件保留、WAL/SHM 清理
 - 设置持久化与开机自启动命令
-- 界面冒烟：总览/账号/备份/设置/关于页面渲染、主题切换、设置联动、登录流程（模拟 CLI QProcess）、任务串行化
+- 全中文提示：英文 CLI 错误映射、用量刷新错误中文化与英文错误码中文兜底
+- 敏感信息打码：随机替换与缓存、空白保持、界面开关遮罩与恢复原文
+- 单实例检测：主实例抢占、通知唤醒原窗口、关闭后可重新成为主实例
+- PriceAI 价格：格式化、快照解析与节流复用、快照域名校验、超时/缺商品中文错误
+- 界面冒烟：总览/账号/备份/设置/关于页面渲染、主题切换、设置联动、登录流程（模拟 CLI QProcess）、任务串行化、打码开关、价格卡片默认关闭/设置开关与刷新间隔/点击跳转、已有窗口提示框
 - 手动重置界面流程：可用数量展示、按钮禁用状态、二次确认对话框、重置成功后刷新、失败错误提示、激活账号保持原状
 
 ---
@@ -237,8 +277,9 @@ CodexAuthGUI/
 ## 七、实现与使用说明
 
 - 账号操作通过已验证的 `codex-auth` 命令完成，登录凭证的存储与认证由 `codex-auth` 负责。
-- 程序的网络访问来自 `codex-auth` 的用量 API 刷新，直接连接官方接口。
+- 程序的网络访问来自 `codex-auth` 的用量 API 刷新，以及开启价格卡片后读取 PriceAI 的公开价格快照（`https://data.priceai.cc/latest.json`，按设置的间隔刷新）；点击价格卡片会在浏览器中打开 PriceAI 官网。
 - 用量数据来自 `codex-auth`；网络失败或数据缺失时保留上次缓存并显示“未知/过期”。
+- 敏感信息打码为会话级开关：开启后界面中的账号名、邮箱等文本先随机替换再叠加马赛克，关闭后恢复原文；日志脱敏机制保持独立生效。
 - 备份保存在本机；若显式勾选包含疑似密钥的“工作区配置”，备份中会原样包含这些配置，请妥善保管备份目录。
 - 恢复工作区数据库前需要先退出 Codex 客户端；程序检测到客户端运行时会阻止恢复。
 - 切换或登录后需要重启 Codex 客户端生效。
@@ -278,7 +319,9 @@ CodexAuthGUI/
 - **制作模型**：DeepSeek-V4.1-Flash-1214
 - **开发提示词**：[docs/PROMPT.md](docs/PROMPT.md)
 - **开源协议**：Unlicense（公有领域），详见 [LICENSE](LICENSE)
-- **致谢**：感谢 [Loongphy/codex-auth](https://github.com/Loongphy/codex-auth) 提供的命令行工具与 JSON 接口文档。
+- **致谢**：
+  - 感谢 [Loongphy/codex-auth](https://github.com/Loongphy/codex-auth) 提供的命令行工具与 JSON 接口文档。
+  - 感谢 [dimthink/PriceAI](https://github.com/dimthink/PriceAI)（[priceai.cc](https://priceai.cc/products/chatgpt-plus)）提供的公开报价与 Price Radar 接口，主页日抛账号最低价数据来源于此。
 
 ---
 

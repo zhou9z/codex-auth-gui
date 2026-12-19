@@ -12,12 +12,15 @@ import pytest
 from PySide6.QtWidgets import QApplication, QLabel
 
 from app.controller import AppController
+from app.core import privacy
 from app.core.cli import CliClient, CliInfo
 from app.core.codex_client import CodexClientController, CodexClientInfo
+from app.core.priceai import PRICEAI_PRODUCT_URL, PRICE_RADAR_LATEST_URL, PriceRadarClient
 from app.core.service import AccountService
 from app.core.settings import AppSettings, SettingsStore
 from app.ui import theme as theme_mod
 from app.ui.dialogs import (
+    AlreadyRunningDialog,
     LoginDialog,
     RenameDialog,
     RemoveConfirmDialog,
@@ -26,6 +29,7 @@ from app.ui.dialogs import (
 )
 from app.ui.main_window import MainWindow
 from app.ui.pages.accounts import AccountListRow
+from app.ui.privacy_ui import MosaicEffect
 from tests.conftest import build_fake_codex_home, make_account_doc
 
 
@@ -101,6 +105,8 @@ def app_env(qapp, fake_cli, tmp_path, monkeypatch):
     window.show()
     qapp.processEvents()
     yield controller, window, theme_manager, store, codex_home, fake_cli
+    controller.set_privacy_masked(False)
+    privacy.set_enabled(False)
     window._really_quit = True
     window._toast_timer.stop()
     window.close()
@@ -156,7 +162,7 @@ def test_navigation_and_accounts_page(app_env, qapp):
     assert any("未设置昵称" in text for text in row2_texts)
     assert "0 次" in row2_texts
     assert rows[1].reset_btn.isEnabled() is False
-    # 没有重置额度数据时显示“未知”，不编造为 0
+    # 没有重置额度数据时显示“未知”
     row3_texts = [label.text() for label in rows[2].findChildren(QLabel)]
     assert "可用重置" in row3_texts
     assert "未知" in row3_texts
@@ -485,3 +491,199 @@ def test_task_runner_serializes_jobs(app_env, qapp):
     assert order == [0, 1, 2, 3]
     assert active["max"] == 1
     assert sorted(results) == [0, 1, 2, 3]
+
+
+def test_privacy_masking_toggle_masks_sensitive_labels_and_restores(app_env, qapp):
+    controller, window, *_ = app_env
+    overview = window.pages["overview"]
+    accounts_page = window.pages["accounts"]
+    assert controller.state.privacy_masked is False
+    assert window.mask_btn.isChecked() is False
+    assert overview._cards[0].name_label.full_text() == "工作号"
+    assert overview._cards[0].name_label.graphicsEffect() is None
+
+    window.mask_btn.click()
+    qapp.processEvents()
+    assert controller.state.privacy_masked is True
+    assert window.mask_btn.isChecked() is True
+    assert "已开启打码" in window.mask_btn.text()
+
+    overview = window.pages["overview"]
+    card0 = overview._cards[0]
+    assert card0.name_label.full_text() != "工作号"
+    assert "工作号" not in card0.name_label.full_text()
+    assert "work@example.com" not in card0.sub_label.full_text()
+    assert isinstance(card0.name_label.graphicsEffect(), MosaicEffect)
+    assert isinstance(card0.sub_label.graphicsEffect(), MosaicEffect)
+    assert isinstance(card0.findChildren(QLabel)[0].graphicsEffect(), MosaicEffect) or any(
+        isinstance(label.graphicsEffect(), MosaicEffect) for label in card0.findChildren(QLabel)
+    )
+
+    window._navigate("accounts")
+    qapp.processEvents()
+    rows = accounts_page.rows_holder.findChildren(AccountListRow)
+    assert rows and rows[0].name_label.full_text() != "工作号"
+    assert "work@example.com" not in rows[0].sub_label.full_text()
+    assert isinstance(rows[0].name_label.graphicsEffect(), MosaicEffect)
+    row_texts = [label.text() for label in rows[0].findChildren(QLabel)]
+    assert "工作号" not in row_texts
+    assert "work@example.com" not in row_texts
+
+    # 打码状态下对话框同样不显示原文，并叠加马赛克
+    account = controller.state.accounts.accounts[0]
+    remove_dialog = RemoveConfirmDialog(account, window)
+    dialog_texts = [label.text() for label in remove_dialog.findChildren(QLabel)]
+    assert not any("工作号" in text for text in dialog_texts)
+    assert not any("work@example.com" in text for text in dialog_texts)
+    assert any(isinstance(label.graphicsEffect(), MosaicEffect) for label in remove_dialog.findChildren(QLabel))
+
+    window.mask_btn.click()
+    qapp.processEvents()
+    assert controller.state.privacy_masked is False
+    rows = accounts_page.rows_holder.findChildren(AccountListRow)
+    assert rows[0].name_label.full_text() == "工作号"
+    assert "work@example.com" in rows[0].sub_label.full_text()
+    assert rows[0].name_label.graphicsEffect() is None
+
+
+def test_price_card_reads_priceai_and_click_opens_site(app_env, qapp, monkeypatch):
+    controller, window, *_ = app_env
+    overview = window.pages["overview"]
+    card = overview.price_card
+    # 默认关闭：不显示卡片、不启动价格刷新定时器
+    assert controller.settings.daily_price_enabled is False
+    assert overview.price_holder.isVisible() is False
+    assert controller._price_timer.isActive() is False
+
+    latest = {
+        "schema_version": "price-radar.v1",
+        "snapshot_id": "snap-test",
+        "generated_at": "2026-12-19T14:40:41.195Z",
+        "stale": False,
+        "snapshot_url": "https://data.priceai.cc/v1/snapshots/snap-test.json",
+    }
+    snapshot = {
+        "schema_version": "price-radar.v1",
+        "snapshot_id": "snap-test",
+        "generated_at": "2026-12-19T14:40:41.195Z",
+        "stale": False,
+        "products": [
+            {
+                "id": "chatgpt-plus",
+                "slug": "chatgpt-plus",
+                "lowest_price": 7.3,
+                "lowest_offer": {"currency": "CNY", "title": "日抛账号示例报价"},
+            }
+        ],
+    }
+
+    def fetch(url: str) -> dict:
+        return latest if url == PRICE_RADAR_LATEST_URL else snapshot
+
+    controller.price_client = PriceRadarClient(fetch_json=fetch, min_interval=0.0)
+    # 在设置中开启后显示卡片、立即刷新并启动定时器
+    controller.update_settings(daily_price_enabled=True)
+    qapp.processEvents()
+    assert overview.price_holder.isVisible() is True
+    assert controller._price_timer.isActive() is True
+    assert _wait_until(qapp, lambda: controller.state.daily_price is not None and not controller.state.daily_price_loading)
+    controller.price_runner.wait_idle(3000)
+    qapp.processEvents()
+    assert card.price_label.text() == "¥7.30 起"
+    assert "PriceAI" in card.source_label.text()
+
+    opened: list[str] = []
+    monkeypatch.setattr(
+        "app.ui.pages.overview.QDesktopServices.openUrl",
+        lambda url: opened.append(url.toString()),
+    )
+    card.clicked.emit()
+    assert opened == [PRICEAI_PRODUCT_URL]
+
+    # 失败时显示未知，但仍可点击前往网站
+    from app.core.priceai import DailyAccountPrice
+
+    controller.state.daily_price = DailyAccountPrice(error="暂时无法获取日抛账号价格")
+    controller.emit_state()
+    qapp.processEvents()
+    assert overview.price_card.price_label.text() == "未知"
+    overview.price_card.clicked.emit()
+    assert opened[-1] == PRICEAI_PRODUCT_URL
+
+
+def test_price_card_setting_toggle_and_interval(app_env, qapp):
+    controller, window, _theme, store, _codex_home, _fake_cli = app_env
+    window._navigate("settings")
+    qapp.processEvents()
+    page = window.pages["settings"]
+    overview = window.pages["overview"]
+    latest = {
+        "schema_version": "price-radar.v1",
+        "snapshot_id": "snap-toggle",
+        "generated_at": "2026-12-19T14:40:41.195Z",
+        "stale": False,
+        "snapshot_url": "https://data.priceai.cc/v1/snapshots/snap-toggle.json",
+    }
+    snapshot = {
+        "schema_version": "price-radar.v1",
+        "snapshot_id": "snap-toggle",
+        "generated_at": "2026-12-19T14:40:41.195Z",
+        "stale": False,
+        "products": [
+            {
+                "id": "chatgpt-plus",
+                "slug": "chatgpt-plus",
+                "lowest_price": 7.3,
+                "lowest_offer": {"currency": "CNY", "title": "日抛账号示例报价"},
+            }
+        ],
+    }
+    controller.price_client = PriceRadarClient(
+        fetch_json=lambda url: latest if url == PRICE_RADAR_LATEST_URL else snapshot,
+        min_interval=0.0,
+    )
+
+    assert page.price_switch.isChecked() is False
+    assert page.price_interval_combo.currentData() == 300
+    assert page.price_interval_combo.isEnabled() is False
+
+    page.price_switch.setChecked(True)
+    qapp.processEvents()
+    assert controller.settings.daily_price_enabled is True
+    assert page.price_interval_combo.isEnabled() is True
+    assert controller._price_timer.isActive() is True
+    assert controller._price_timer.interval() == 300 * 1000 + 200
+    assert overview.price_holder.isHidden() is False
+    window._navigate("overview")
+    qapp.processEvents()
+    assert overview.price_holder.isVisible() is True
+    window._navigate("settings")
+    qapp.processEvents()
+    saved = json.loads(store.path.read_text(encoding="utf-8"))
+    assert saved["daily_price_enabled"] is True
+
+    page.price_interval_combo.setCurrentIndex(page.price_interval_combo.findData(900))
+    qapp.processEvents()
+    assert controller.settings.daily_price_interval == 900
+    assert controller._price_timer.interval() == 900 * 1000 + 200
+    saved = json.loads(store.path.read_text(encoding="utf-8"))
+    assert saved["daily_price_interval"] == 900
+
+    page.price_switch.setChecked(False)
+    qapp.processEvents()
+    assert controller.settings.daily_price_enabled is False
+    assert controller._price_timer.isActive() is False
+    assert page.price_interval_combo.isEnabled() is False
+    assert overview.price_holder.isHidden() is True
+    controller.price_runner.wait_idle(3000)
+
+
+def test_already_running_dialog(app_env, qapp):
+    _controller, window, *_ = app_env
+    dialog = AlreadyRunningDialog(window)
+    texts = [label.text() for label in dialog.findChildren(QLabel)]
+    assert any("已有窗口" in text for text in texts)
+    assert dialog.open_requested is False
+    dialog._open_existing()
+    assert dialog.open_requested is True
+    assert dialog.result() == dialog.DialogCode.Accepted

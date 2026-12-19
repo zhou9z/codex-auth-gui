@@ -191,7 +191,7 @@ class BackupPage(BasePage):
         content_layout.addWidget(
             Banner(
                 "为什么切换账号后看不到原有对话？Codex 会按登录账号隔离显示历史对话与工作区数据，这是账号隔离机制。"
-                "切换账号不会删除原有数据，切换回原账号即可查看。本工具不会修改会话归属、历史对话、账号权限或工作区数据库；"
+                "原有数据保留在原处，切换回原账号即可查看。"
                 "如需保留当前工作区状态，可先在此创建一份本地备份。",
                 tone="info",
                 icon_name="shield",
@@ -225,7 +225,7 @@ class BackupPage(BasePage):
         safety_row.addWidget(
             make_label(
                 "默认排除登录凭证与敏感数据：auth.json、accounts/、registry.json、.sandbox-secrets/ 等；"
-                "备份仅保存在本机，不会上传。",
+                "备份保存在本机。",
                 "muted",
                 wrap=True,
             ),
@@ -628,7 +628,7 @@ class BackupPage(BasePage):
         try:
             root.mkdir(parents=True, exist_ok=True)
         except OSError as exc:
-            show_error(self.window(), "打开失败", f"无法创建备份目录：{exc}")
+            show_error(self.window(), "打开失败", f"无法创建备份目录：{friendly_message(exc)}")
             return
         self._open_folder(str(root))
 
@@ -639,7 +639,7 @@ class BackupPage(BasePage):
             else:
                 os.startfile(os.path.dirname(path))  # type: ignore[attr-defined]
         except OSError as exc:
-            show_error(self.window(), "打开失败", f"无法打开文件夹：{exc}")
+            show_error(self.window(), "打开失败", f"无法打开文件夹：{friendly_message(exc)}")
 
     def _change_backup_dir(self) -> None:
         current = self._known_root

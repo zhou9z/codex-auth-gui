@@ -17,6 +17,7 @@ REFRESH_MODES = ("api", "local")
 MIN_REFRESH_INTERVAL = 60
 MAX_REFRESH_INTERVAL = 3600
 DEFAULT_REFRESH_INTERVAL = 300
+DEFAULT_PRICE_REFRESH_INTERVAL = 300
 
 
 def app_data_dir() -> Path:
@@ -50,6 +51,8 @@ class AppSettings:
     auto_refresh_enabled: bool = True
     auto_refresh_interval: int = DEFAULT_REFRESH_INTERVAL  # 秒，60..3600
     refresh_mode: str = "api"              # api | local
+    daily_price_enabled: bool = False
+    daily_price_interval: int = DEFAULT_PRICE_REFRESH_INTERVAL  # 秒，60..3600
     minimize_to_tray: bool = True
     autostart: bool = False
     notifications_enabled: bool = False
@@ -64,11 +67,18 @@ class AppSettings:
         except (TypeError, ValueError):
             interval = DEFAULT_REFRESH_INTERVAL
         interval = max(MIN_REFRESH_INTERVAL, min(MAX_REFRESH_INTERVAL, interval))
+        try:
+            price_interval = int(self.daily_price_interval)
+        except (TypeError, ValueError):
+            price_interval = DEFAULT_PRICE_REFRESH_INTERVAL
+        price_interval = max(MIN_REFRESH_INTERVAL, min(MAX_REFRESH_INTERVAL, price_interval))
         return replace(
             self,
             theme=theme,
             refresh_mode=refresh_mode,
             auto_refresh_interval=interval,
+            daily_price_enabled=bool(self.daily_price_enabled),
+            daily_price_interval=price_interval,
             auto_refresh_enabled=bool(self.auto_refresh_enabled),
             minimize_to_tray=bool(self.minimize_to_tray),
             autostart=bool(self.autostart),

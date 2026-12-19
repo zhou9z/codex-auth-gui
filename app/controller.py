@@ -29,6 +29,8 @@ from .core.models import (
     SwitchResult,
     detect_quota_recovery,
 )
+from .core import privacy
+from .core.priceai import DailyAccountPrice, PriceRadarClient
 from .core.redaction import redact_text
 from .core.service import AccountService, ListOutcome
 from .core.settings import AppSettings, SettingsStore, codex_home_dir
@@ -118,6 +120,9 @@ class AppState:
     operation: str | None = None
     client_info: CodexClientInfo = field(default_factory=CodexClientInfo)
     client_running: bool = False
+    privacy_masked: bool = False
+    daily_price: DailyAccountPrice | None = None
+    daily_price_loading: bool = False
 
     @property
     def cli_ready(self) -> bool:
@@ -161,6 +166,7 @@ class AppController(QObject):
         settings: AppSettings,
         codex_home: Path | None = None,
         client_controller: CodexClientController | None = None,
+        price_client: PriceRadarClient | None = None,
         parent: QObject | None = None,
     ):
         super().__init__(parent)
@@ -169,9 +175,12 @@ class AppController(QObject):
         self.data_dir = settings_store.data_dir
         self.codex_home = Path(codex_home) if codex_home is not None else codex_home_dir()
         self.state = AppState()
+        privacy.set_enabled(False)
         self.cli_runner = TaskRunner(self, max_threads=1)      # 所有 codex-auth CLI 操作串行
         self.client_runner = TaskRunner(self, max_threads=1)   # 启动/重启客户端
         self.backup_runner = TaskRunner(self, max_threads=1)   # 备份/恢复
+        self.price_runner = TaskRunner(self, max_threads=1)    # PriceAI 价格读取
+        self.price_client = price_client or PriceRadarClient()
         self.client = client_controller or CodexClientController()
         self.cli: CliClient | None = None
         self.service: AccountService | None = None
@@ -187,6 +196,11 @@ class AppController(QObject):
         self._refresh_timer.setSingleShot(False)
         self._refresh_timer.timeout.connect(self._on_auto_refresh_timeout)
 
+        self._price_timer = QTimer(self)
+        self._price_timer.setSingleShot(False)
+        self._price_timer.setTimerType(Qt.TimerType.PreciseTimer)
+        self._price_timer.timeout.connect(self._on_price_refresh_timeout)
+
         self._client_timer = QTimer(self)
         self._client_timer.setInterval(5000)
         self._client_timer.timeout.connect(self.refresh_client_status)
@@ -197,6 +211,7 @@ class AppController(QObject):
         self.state_changed.emit()
 
     def update_settings(self, **changes) -> AppSettings:
+        was_price_enabled = self.settings.daily_price_enabled
         self.settings = replace(self.settings, **changes).normalized()
         try:
             self.settings_store.save(self.settings)
@@ -204,8 +219,46 @@ class AppController(QObject):
             logger.warning("保存设置失败：%s", exc)
         self.backup_manager.backup_root = Path(self.settings.effective_backup_dir(self.data_dir))
         self._configure_refresh_timer()
+        self._configure_price_timer()
+        if self.settings.daily_price_enabled and not was_price_enabled:
+            self.refresh_daily_price_async()
         self.emit_state()
         return self.settings
+
+    # -- 敏感信息打码与日抛价格 ---------------------------------------------
+
+    def set_privacy_masked(self, enabled: bool) -> None:
+        """开启/关闭界面敏感信息打码（随机字符替换 + 马赛克）。"""
+        enabled = bool(enabled)
+        if self.state.privacy_masked == enabled:
+            return
+        self.state.privacy_masked = enabled
+        privacy.set_enabled(enabled)
+        self.emit_state()
+
+    def refresh_daily_price_async(self) -> None:
+        """异步获取 PriceAI 日抛账号最低价（带缓存与频率限制）。"""
+        if not self.settings.daily_price_enabled:
+            return
+        if self.state.daily_price_loading:
+            return
+        self.state.daily_price_loading = True
+        self.emit_state()
+        client = self.price_client
+
+        def on_success(result) -> None:
+            self.state.daily_price = result if isinstance(result, DailyAccountPrice) else DailyAccountPrice(
+                error="暂时无法获取日抛账号价格"
+            )
+            self.state.daily_price_loading = False
+            self.emit_state()
+
+        def on_error(exc: BaseException) -> None:
+            self.state.daily_price = DailyAccountPrice(error="暂时无法获取日抛账号价格")
+            self.state.daily_price_loading = False
+            self.emit_state()
+
+        self.price_runner.submit(client.fetch_latest, on_success, on_error)
 
     # -- 初始化与探测 -----------------------------------------------------
 
@@ -213,6 +266,8 @@ class AppController(QObject):
         self.state.initializing = True
         self.state.operation = "正在检测 codex-auth 与 Codex 客户端…"
         self.emit_state()
+        if self.settings.daily_price_enabled:
+            self.refresh_daily_price_async()
 
         override = self.settings.codex_auth_path or None
 
@@ -228,6 +283,8 @@ class AppController(QObject):
         self.state.initializing = True
         self.state.operation = "正在检测 codex-auth 与 Codex 客户端…"
         self.emit_state()
+        if self.settings.daily_price_enabled:
+            self.refresh_daily_price_async()
         try:
             client, info = detect_cli(self.settings.codex_auth_path or None)
             client_info = self.client.discover(force=True)
@@ -255,6 +312,7 @@ class AppController(QObject):
         self.state.cli_error = None
         self.emit_state()
         self._configure_refresh_timer()
+        self._configure_price_timer()
         self._client_timer.start()
         self.refresh_async(manual=False)
 
@@ -289,6 +347,15 @@ class AppController(QObject):
 
     def _on_auto_refresh_timeout(self) -> None:
         self.refresh_async(manual=False)
+
+    def _configure_price_timer(self) -> None:
+        self._price_timer.stop()
+        if self.settings.daily_price_enabled:
+            interval = max(60, int(self.settings.daily_price_interval)) * 1000
+            self._price_timer.start(interval + 200)
+
+    def _on_price_refresh_timeout(self) -> None:
+        self.refresh_daily_price_async()
 
     def refresh_async(
         self,

@@ -1,4 +1,4 @@
-"""Codex 客户端探测/匹配逻辑测试（不修改或启动真实客户端）。"""
+"""Codex 客户端探测/匹配逻辑测试。"""
 
 from __future__ import annotations
 

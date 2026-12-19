@@ -93,7 +93,12 @@ def test_usage_refresh_summary():
     assert "429" in UsageRefresh(status="http_error", http_status=429).summary()
     assert "503" in UsageRefresh(status="http_error", http_status=503).summary()
     assert "登录凭证" in UsageRefresh(status="missing_auth").summary()
-    assert "KeyError" in UsageRefresh(status="error", error_code="KeyError").summary()
+    timeout_summary = UsageRefresh(status="error", error_code="TimedOut").summary()
+    assert "超时" in timeout_summary and "TimedOut" not in timeout_summary
+    failed_summary = UsageRefresh(status="error", error_code="RequestFailed").summary()
+    assert "网络" in failed_summary and "RequestFailed" not in failed_summary
+    unknown_summary = UsageRefresh(status="error", error_code="KeyError").summary()
+    assert "KeyError" not in unknown_summary and "刷新失败" in unknown_summary
     assert UsageRefresh(status="no_data").failed is False
 
 

@@ -1,7 +1,7 @@
 """codex-auth JSON 数据结构模型与展示格式化工具。
 
 字段语义遵循 Loongphy/codex-auth docs/json-api.md（schema_version = 1）。
-解析时忽略未知字段，对缺失字段返回 None / 空值，绝不编造数据。
+解析时忽略未知字段，对缺失字段返回 None / 空值，界面显示为“未知”。
 """
 
 from __future__ import annotations
@@ -64,7 +64,7 @@ PLAN_LABELS: dict[str, str] = {
 
 
 def format_plan(plan: str | None) -> str:
-    """把 CLI 已归一化的 plan 标签转换为展示文本（不重复后端的映射逻辑）。"""
+    """把 CLI 已归一化的 plan 标签转换为展示文本。"""
     if not plan:
         return "未知"
     key = plan.strip().lower()
@@ -134,11 +134,29 @@ def format_plan_expiry(plan_expires_at: int | None, now: float) -> str:
 
 def format_source(source: str | None) -> str:
     return {
-        "api": "API 刷新",
+        "api": "接口刷新",
         "local": "本地数据",
         "cache": "缓存数据",
         "none": "无数据",
     }.get(source or "", "未知")
+
+
+REFRESH_ERROR_LABELS: dict[str, str] = {
+    "TimedOut": "请求超时，请检查网络或代理设置",
+    "RequestFailed": "网络请求失败，请检查网络或代理设置",
+    "Canceled": "请求已取消",
+    "MissingAuth": "登录凭证缺失或已失效，请重新登录",
+    "ParseError": "接口返回数据无法解析",
+    "InvalidResponse": "接口返回数据异常",
+    "UnexpectedResponse": "接口返回数据异常",
+}
+
+
+def format_refresh_error_code(code: str | None) -> str:
+    """把 codex-auth 返回的英文错误名转换为中文说明。"""
+    if not code:
+        return "用量刷新失败，请稍后重试"
+    return REFRESH_ERROR_LABELS.get(code, "用量刷新失败，请稍后重试")
 
 
 def parse_iso_timestamp(value: Any) -> float | None:
@@ -265,19 +283,19 @@ class UsageRefresh:
             return None
         if self.status == "http_error":
             if self.http_status == 401:
-                return "登录可能已过期（HTTP 401），请尝试重新登录"
+                return "登录可能已过期（状态码 401），请尝试重新登录"
             if self.http_status == 403:
-                return "访问被拒绝（HTTP 403）"
+                return "访问被拒绝（状态码 403）"
             if self.http_status == 429:
-                return "请求过于频繁（HTTP 429），请稍后再试"
+                return "请求过于频繁（状态码 429），请稍后再试"
             if self.http_status:
-                return f"HTTP 请求失败（{self.http_status}）"
-            return "HTTP 请求失败"
+                return f"网络请求失败（状态码 {self.http_status}）"
+            return "网络请求失败，请检查网络连接"
         if self.status == "missing_auth":
             return "登录凭证缺失或已失效，请重新登录"
         if self.error_code:
-            return f"刷新失败（{self.error_code}）"
-        return "刷新失败"
+            return format_refresh_error_code(self.error_code)
+        return "用量刷新失败，请稍后重试"
 
 
 @dataclass(frozen=True)

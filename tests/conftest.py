@@ -195,7 +195,7 @@ def build_fake_codex_home(root: Path, *, secret_config: bool = False, wal_open_d
     con.commit()
     con.close()
 
-    # 敏感文件：永远不应进入备份或恢复
+    # 敏感文件：备份与恢复时跳过
     (home / "auth.json").write_text('{"tokens":{"access_token":"SECRET_AUTH_TOKEN"}}', encoding="utf-8")
     (home / "auth.json.bak-20260101").write_text("{}", encoding="utf-8")
     (home / "accounts" / "abc.auth.json").write_text('{"token":"SECRET_ACCOUNT"}', encoding="utf-8")

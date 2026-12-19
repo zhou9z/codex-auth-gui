@@ -14,6 +14,7 @@ from ..core.models import (
     format_local,
     format_percent,
 )
+from ..core.privacy import mask_text
 from . import icons
 
 
@@ -63,7 +64,7 @@ class TrayController(QObject):
         menu.addAction(self._launch_action)
 
         refresh_action = QAction("立即刷新数据", menu)
-        refresh_action.triggered.connect(lambda: self.controller.refresh_async(manual=True))
+        refresh_action.triggered.connect(self._refresh_all)
         menu.addAction(refresh_action)
 
         menu.addSeparator()
@@ -93,6 +94,10 @@ class TrayController(QObject):
         ):
             self.window.show_main()
 
+    def _refresh_all(self) -> None:
+        self.controller.refresh_daily_price_async()
+        self.controller.refresh_async(manual=True)
+
     def refresh_state(self) -> None:
         if self.tray is None:
             return
@@ -101,8 +106,9 @@ class TrayController(QObject):
         active = state.accounts.active_account if state.accounts is not None else None
         now = time.time()
         if active is not None:
-            self._account_action.setText(f"当前账号：{active.display_name}（{active.plan_label}）")
-            lines = ["Codex Auth GUI", f"当前账号：{active.display_name} · {active.plan_label}"]
+            name = mask_text(active.display_name) or active.display_name
+            self._account_action.setText(f"当前账号：{name}（{active.plan_label}）")
+            lines = ["Codex Auth GUI", f"当前账号：{name} · {active.plan_label}"]
             lines.append(f"5 小时剩余：{_quota_text(active.usage.primary, now)}")
             lines.append(f"每周剩余：{_quota_text(active.usage.secondary, now)}")
             if state.last_refresh_at:
@@ -133,8 +139,9 @@ class TrayController(QObject):
         now = time.time()
         for account in accounts:
             prefix = "● " if account.active else "○ "
+            name = mask_text(account.display_name) or account.display_name
             text = (
-                f"{prefix}{account.display_name} — 5 小时 {_quota_text(account.usage.primary, now)}"
+                f"{prefix}{name} — 5 小时 {_quota_text(account.usage.primary, now)}"
                 f" / 每周 {_quota_text(account.usage.secondary, now)}"
             )
             action = self._quota_menu.addAction(text)

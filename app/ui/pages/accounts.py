@@ -24,7 +24,9 @@ from ...core.models import (
     format_reset_credit_expiry,
     quota_level,
 )
+from ...core.privacy import mask_text
 from ..dialogs import RemoveConfirmDialog, RenameDialog, ResetCreditConfirmDialog
+from ..privacy_ui import apply_mosaic
 from ..widgets import (
     Avatar,
     Badge,
@@ -54,21 +56,28 @@ class AccountListRow(Card):
 
         row = QHBoxLayout()
         row.setSpacing(8)
-        row.addWidget(Avatar(account.display_name, 36), 0, Qt.AlignmentFlag.AlignVCenter)
+        avatar = Avatar(mask_text(account.display_name) or "?", 36)
+        apply_mosaic(avatar)
+        row.addWidget(avatar, 0, Qt.AlignmentFlag.AlignVCenter)
 
         title, subtitle = display_parts(account)
         if account.alias and account.account_name and account.account_name != account.alias:
-            subtitle = f"{account.account_name} · {subtitle}" if account.email else account.account_name
+            masked_name = mask_text(account.account_name) or ""
+            subtitle = f"{masked_name} · {subtitle}" if account.email else masked_name
         col = QVBoxLayout()
         col.setSpacing(2)
         name_row = QHBoxLayout()
         name_row.setSpacing(6)
-        name_row.addWidget(ElidedLabel(title, "cardTitle"), 1)
+        self.name_label = ElidedLabel(title, "cardTitle")
+        apply_mosaic(self.name_label)
+        name_row.addWidget(self.name_label, 1)
         if account.active:
             name_row.addWidget(Badge("当前使用", "accent"))
         name_row.addWidget(Badge(account.plan_label, "outline"))
         col.addLayout(name_row)
-        col.addWidget(ElidedLabel(subtitle, "muted"))
+        self.sub_label = ElidedLabel(subtitle, "muted")
+        apply_mosaic(self.sub_label)
+        col.addWidget(self.sub_label)
         row.addLayout(col, 1)
 
         row.addWidget(self._quota_cell(account.usage.primary, now, "5 小时额度"), 0)
@@ -258,7 +267,7 @@ class AccountsPage(BasePage):
             EmptyState(
                 "accounts",
                 "还没有保存的账号",
-                "点击“添加账号”通过官方 codex-auth login 登录 ChatGPT 账号；已保存的账号会显示在这里。",
+                "点击“添加账号”通过官方 codex-auth 登录命令添加 ChatGPT 账号；已保存的账号会显示在这里。",
                 "添加账号",
                 main_window.open_login_dialog,
             )

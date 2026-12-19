@@ -1,6 +1,6 @@
 """官方 Codex 客户端（Windows 上的 OpenAI.Codex / ChatGPT App）探测、启动与重启。
 
-不修改官方客户端文件；只做进程检测、启动与（经用户确认后）重启。
+负责官方客户端的进程检测、启动，以及经用户确认后的重启。
 """
 
 from __future__ import annotations
@@ -242,7 +242,7 @@ class CodexClientController:
         return False, "已发送启动请求，但未检测到客户端进程（可能仍在启动）"
 
     def stop(self, timeout: float = 8.0) -> tuple[bool, str]:
-        """关闭 Codex 客户端进程（不删除任何数据）。"""
+        """关闭 Codex 客户端进程。"""
         procs = self.processes()
         if not procs:
             return True, "Codex 客户端未在运行"

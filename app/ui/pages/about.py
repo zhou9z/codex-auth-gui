@@ -1,4 +1,4 @@
-"""关于页：应用信息、运行环境、安全说明与相关链接。"""
+"""关于页：应用信息、运行环境、实现与使用说明、致谢与相关链接。"""
 
 from __future__ import annotations
 
@@ -9,6 +9,7 @@ from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QScrollArea, QVBoxLay
 
 from ... import APP_NAME, __version__
 from ...controller import AppController
+from ...core.priceai import PRICEAI_PRODUCT_URL, PRICEAI_REPO_URL
 from .. import icons
 from ..widgets import Card, make_label
 from . import BasePage
@@ -17,7 +18,7 @@ from . import BasePage
 class AboutPage(BasePage):
     def __init__(self, controller: AppController, main_window, parent: QWidget | None = None):
         super().__init__(controller, main_window, parent)
-        self.root_layout.addWidget(self.build_header("关于", "应用信息、安全说明与相关链接"))
+        self.root_layout.addWidget(self.build_header("关于", "应用信息、致谢与相关链接"))
 
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
@@ -65,7 +66,7 @@ class AboutPage(BasePage):
             ("app_version", "应用版本"),
             ("cli_version", "codex-auth 版本"),
             ("cli_path", "codex-auth 路径"),
-            ("cli_api", "JSON 接口状态"),
+            ("cli_api", "接口状态"),
             ("client", "Codex 客户端"),
             ("data_dir", "应用数据目录"),
             ("log_dir", "日志目录"),
@@ -85,20 +86,19 @@ class AboutPage(BasePage):
             self.env_labels[key] = value_label
         layout.addWidget(env)
 
-        # -- 安全说明 --------------------------------------------------------
+        # -- 实现与使用说明 --------------------------------------------------
         safety = Card(padding=18, spacing=8)
-        safety.vbox.addWidget(make_label("安全与隐私说明", "sectionTitle"))
+        safety.vbox.addWidget(make_label("实现与使用说明", "sectionTitle"))
         bullets = [
-            "所有账号操作（列表、切换、添加、重命名、移除、切回上一个账号、使用重置额度）均通过本机已安装的 codex-auth 命令完成，"
-            "不重复实现认证逻辑，也不直接读取、展示、上传或记录账号 Token。",
-            "使用重置额度仅在手动点击并在确认框中勾选确认后执行，绝不自动消耗；该操作会消耗最早过期的 1 张重置额度卡"
-            "并修改服务端状态，可能被平台检测并带来账号或条款风险，请自行判断是否使用。",
-            "切换账号时只做非破坏性的凭证重载，不会重启可能中断会话的守护进程；不会启用实验性的热切换功能，"
-            "也不实现自动账号轮换或规避平台使用限制的功能。",
-            "不修改官方 Codex 客户端；不使用第三方代理或遥测服务；日志中的敏感信息会自动脱敏。",
-            "工作区备份仅保存在本机，默认排除登录凭证与敏感数据；恢复必须经过预览与确认，且自动先创建安全备份。"
-            "本工具不会修改会话归属、删除历史对话或改动账号权限。",
-            "用量刷新默认沿用 codex-auth 的 API 方式向 OpenAI 读取最新额度；如不希望联网，可在设置中切换为“仅本地数据”。",
+            "所有账号操作（列表、切换、添加、重命名、移除、切回上一个账号、使用重置额度）均通过本机已安装的 codex-auth 命令完成，登录凭证由 codex-auth 管理。",
+            "使用重置额度需要在界面中手动点击并在确认框中勾选确认；该操作会消耗最早过期的 1 张重置额度卡"
+            "并修改服务端状态，通常不可撤销，请确认后再执行。",
+            "切换账号时使用 --no-restart-daemon 重载凭证，保留正在运行的守护进程与已连接会话；切换或登录后重启 Codex 客户端生效。",
+            "启动与重启操作通过官方 Codex 客户端入口完成；日志中的敏感信息会自动脱敏。",
+            "工作区备份保存在本机，默认排除登录凭证与敏感数据；恢复需要经过预览与确认，并自动先创建安全备份。"
+            "备份与恢复只处理工作区文件，会话归属、历史对话与账号权限保持原样。",
+            "用量刷新默认使用 codex-auth 的接口方式向 OpenAI 读取最新额度；也可以在设置中切换为“仅本地数据”。",
+            "主页日抛账号最低价来自 PriceAI 的公开快照接口，点击价格卡片可打开 PriceAI 查看实时报价。",
         ]
         for text in bullets:
             row = QHBoxLayout()
@@ -115,7 +115,9 @@ class AboutPage(BasePage):
         links.vbox.addWidget(make_label("相关链接", "sectionTitle"))
         for title, url in (
             ("原项目：Loongphy/codex-auth", "https://github.com/Loongphy/codex-auth"),
-            ("JSON 接口文档", "https://github.com/Loongphy/codex-auth/blob/main/docs/json-api.md"),
+            ("接口文档", "https://github.com/Loongphy/codex-auth/blob/main/docs/json-api.md"),
+            ("日抛价格数据来源：PriceAI", PRICEAI_PRODUCT_URL),
+            ("特别感谢：PriceAI 开源仓库（dimthink/PriceAI）", PRICEAI_REPO_URL),
         ):
             label = QLabel(f'<a href="{url}">{title}</a>')
             label.setOpenExternalLinks(True)
@@ -124,7 +126,7 @@ class AboutPage(BasePage):
             links.vbox.addWidget(label)
         links.vbox.addWidget(
             make_label(
-                "本项目为第三方图形界面工具，与 OpenAI 及 Loongphy 无官方关联；使用风险自负。",
+                "主页的日抛账号最低价来自 PriceAI 的公开报价与 Price Radar 接口，感谢 dimthink/PriceAI 项目提供的公开数据与工具。",
                 "muted",
                 wrap=True,
             )
@@ -153,7 +155,7 @@ class AboutPage(BasePage):
             client = self.controller.cli
             verified = client.json_api_verified if client is not None else None
             self.env_labels["cli_api"].setText(
-                "已验证（schema_version = 1）" if verified else ("不可用" if verified is False else "待刷新验证")
+                "已验证（接口版本 1）" if verified else ("不可用" if verified is False else "待刷新验证")
             )
         else:
             self.env_labels["cli_api"].setText("未检测到 codex-auth")

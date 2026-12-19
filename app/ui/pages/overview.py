@@ -5,7 +5,8 @@ from __future__ import annotations
 import time
 from typing import Callable
 
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import Qt, QTimer, QUrl
+from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QDialog,
     QFrame,
@@ -17,6 +18,8 @@ from PySide6.QtWidgets import (
 )
 
 from ...controller import AppController, AppState
+from ...core.priceai import DailyAccountPrice, PRICEAI_PRODUCT_URL, format_price
+from ...core.privacy import mask_text
 from ...core.models import (
     Account,
     UsageWindow,
@@ -33,11 +36,13 @@ from ...core.models import (
 )
 from .. import icons
 from ..dialogs import RemoveConfirmDialog, RenameDialog, ResetCreditConfirmDialog
+from ..privacy_ui import apply_mosaic
 from ..widgets import (
     Avatar,
     Badge,
     Banner,
     Card,
+    ClickableFrame,
     Dot,
     ElidedLabel,
     FlowLayout,
@@ -64,14 +69,84 @@ def clear_layout(layout) -> None:
 
 
 def display_parts(account: Account) -> tuple[str, str]:
-    """返回 (标题, 副标题)：标题优先昵称/账号名，其次邮箱；未设置昵称时明确提示。"""
+    """返回 (标题, 副标题)：标题优先昵称/账号名，其次邮箱；未设置昵称时明确提示。开启打码时返回打码文本。"""
     has_nickname = bool(account.alias or account.account_name)
     title = account.alias or account.account_name or account.email or "未知账号"
     if has_nickname:
         subtitle = account.email or "（无邮箱）"
     else:
         subtitle = "未设置昵称" if account.email else "（无邮箱）"
-    return title, subtitle
+    return mask_text(title) or "未知账号", mask_text(subtitle) or subtitle
+
+
+class DailyPriceCard(ClickableFrame):
+    """总览页右下角：日抛账号最低价（数据来自 PriceAI，点击跳转）。"""
+
+    def __init__(self, parent: QWidget | None = None):
+        super().__init__(parent)
+        self.setObjectName("priceCard")
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setFixedWidth(216)
+        self.setToolTip("数据来自 PriceAI Price Radar（github.com/dimthink/PriceAI），点击打开 priceai.cc 查看实时价格")
+        row = QHBoxLayout(self)
+        row.setContentsMargins(12, 8, 12, 8)
+        row.setSpacing(8)
+        icon = QLabel()
+        icons.bind_icon(icon, "tag", "warning", 16)
+        row.addWidget(icon, 0, Qt.AlignmentFlag.AlignVCenter)
+        col = QVBoxLayout()
+        col.setSpacing(1)
+        title_row = QHBoxLayout()
+        title_row.setSpacing(6)
+        title_row.addWidget(make_label("日抛账号最低价", "small"))
+        title_row.addStretch(1)
+        self.source_label = make_label("PriceAI", "muted")
+        title_row.addWidget(self.source_label)
+        col.addLayout(title_row)
+        self.price_label = make_label("正在获取…", "cardTitle")
+        self.price_label.setProperty("color", "muted")
+        col.addWidget(self.price_label)
+        row.addLayout(col, 1)
+        arrow = QLabel()
+        icons.bind_icon(arrow, "external", "muted", 14)
+        row.addWidget(arrow, 0, Qt.AlignmentFlag.AlignVCenter)
+        self.clicked.connect(self._open_priceai)
+
+    def _open_priceai(self) -> None:
+        QDesktopServices.openUrl(QUrl(PRICEAI_PRODUCT_URL))
+
+    def update_state(self, price: DailyAccountPrice | None, loading: bool) -> None:
+        if loading and (price is None or not price.available):
+            self.source_label.setText("PriceAI")
+            self.price_label.setText("正在获取…")
+            self.price_label.setProperty("color", "muted")
+            repolish(self.price_label)
+            return
+        if price is not None and price.available:
+            self.price_label.setText(f"{format_price(price.lowest_price, price.currency)} 起")
+            self.price_label.setProperty("color", "muted" if price.stale else "warning")
+            self.source_label.setText("PriceAI")
+            tip_lines = [
+                "日抛账号当前参考最低价",
+                "数据来源：PriceAI Price Radar",
+                "商品：ChatGPT Plus 试用订阅",
+            ]
+            if price.stale:
+                tip_lines.append("当前快照可能已过期，点击可查看实时价格")
+            if price.offer_title:
+                tip_lines.append(f"最低价报价：{price.offer_title}")
+            if price.generated_at:
+                tip_lines.append(f"快照生成时间：{price.generated_at}")
+            self.price_label.setToolTip("\n".join(tip_lines))
+        else:
+            self.source_label.setText("PriceAI")
+            self.price_label.setText("未知")
+            self.price_label.setProperty("color", "muted")
+            tip = "暂时无法获取日抛账号价格；点击仍可打开 PriceAI 查看"
+            if price is not None and price.error:
+                tip = f"{price.error}；点击仍可打开 PriceAI 查看"
+            self.price_label.setToolTip(tip)
+        repolish(self.price_label)
 
 
 def _status_chip(dot_tone: str, text: str, color: str | None = None) -> QWidget:
@@ -102,18 +177,22 @@ class AccountQuotaCard(Card):
         title, subtitle = display_parts(account)
         top = QHBoxLayout()
         top.setSpacing(10)
-        top.addWidget(Avatar(account.display_name, 34), 0, Qt.AlignmentFlag.AlignTop)
+        avatar = Avatar(mask_text(account.display_name) or "?", 34)
+        apply_mosaic(avatar)
+        top.addWidget(avatar, 0, Qt.AlignmentFlag.AlignTop)
         col = QVBoxLayout()
         col.setSpacing(2)
         name_row = QHBoxLayout()
         name_row.setSpacing(6)
-        name_label = ElidedLabel(title, "cardTitle")
-        name_row.addWidget(name_label, 1)
+        self.name_label = ElidedLabel(title, "cardTitle")
+        apply_mosaic(self.name_label)
+        name_row.addWidget(self.name_label, 1)
         if account.active:
             name_row.addWidget(Badge("当前使用", "accent"))
         col.addLayout(name_row)
-        sub_label = ElidedLabel(subtitle, "muted")
-        col.addWidget(sub_label)
+        self.sub_label = ElidedLabel(subtitle, "muted")
+        apply_mosaic(self.sub_label)
+        col.addWidget(self.sub_label)
         top.addLayout(col, 1)
         top.addWidget(Badge(account.plan_label, "outline"), 0, Qt.AlignmentFlag.AlignTop)
         self.vbox.addLayout(top)
@@ -335,6 +414,16 @@ class OverviewPage(BasePage):
         self.scroll.setWidget(self.content)
         self.root_layout.addWidget(self.scroll, 1)
 
+        # 右下角价格卡片（默认关闭，可在设置中开启）
+        self.price_holder = QWidget()
+        price_row = QHBoxLayout(self.price_holder)
+        price_row.setContentsMargins(0, 8, 0, 8)
+        price_row.addStretch(1)
+        self.price_card = DailyPriceCard(self.price_holder)
+        price_row.addWidget(self.price_card, 0, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignBottom)
+        self.price_holder.setVisible(False)
+        self.root_layout.addWidget(self.price_holder)
+
         # 底部状态栏
         status_bar = QFrame()
         status_bar.setObjectName("statusBar")
@@ -366,6 +455,8 @@ class OverviewPage(BasePage):
     # -- 交互 -------------------------------------------------------------
 
     def _manual_refresh(self) -> None:
+        if self.controller.settings.daily_price_enabled:
+            self.controller.refresh_daily_price_async()
         self.controller.refresh_async(manual=True)
 
     def _switch_previous(self) -> None:
@@ -397,6 +488,10 @@ class OverviewPage(BasePage):
             state.cli_ready and has_accounts and not state.refreshing and not state.operation
         )
 
+        price_enabled = bool(self.controller.settings.daily_price_enabled)
+        self.price_holder.setVisible(price_enabled)
+        if price_enabled:
+            self.price_card.update_state(state.daily_price, state.daily_price_loading)
         self._rebuild_hero(state)
         self._rebuild_banners(state)
         self._rebuild_cards(state)
@@ -478,16 +573,22 @@ class OverviewPage(BasePage):
         card = Card(padding=20, spacing=12)
         top = QHBoxLayout()
         top.setSpacing(14)
-        top.addWidget(Avatar(active.display_name, 46), 0, Qt.AlignmentFlag.AlignTop)
+        hero_avatar = Avatar(mask_text(active.display_name) or "?", 46)
+        apply_mosaic(hero_avatar)
+        top.addWidget(hero_avatar, 0, Qt.AlignmentFlag.AlignTop)
         col = QVBoxLayout()
         col.setSpacing(4)
         name_row = QHBoxLayout()
         name_row.setSpacing(8)
-        name_row.addWidget(ElidedLabel(title, "heroName"), 1)
+        hero_name = ElidedLabel(title, "heroName")
+        apply_mosaic(hero_name)
+        name_row.addWidget(hero_name, 1)
         name_row.addWidget(Badge("当前使用", "accent"))
         name_row.addWidget(Badge(active.plan_label, "outline"))
         col.addLayout(name_row)
-        col.addWidget(ElidedLabel(subtitle, "secondary"))
+        hero_sub = ElidedLabel(subtitle, "secondary")
+        apply_mosaic(hero_sub)
+        col.addWidget(hero_sub)
         top.addLayout(col, 1)
 
         self.start_btn = make_button("启动 Codex 客户端", icon_name="play", on_click=self.controller.start_client)
@@ -547,7 +648,17 @@ class OverviewPage(BasePage):
         col.addWidget(hint_label)
         detail = error.technical_detail() if error is not None else ""
         if detail:
-            detail_label = make_label(detail[:300], "muted", wrap=True)
+            from ...core.errors import translate_cli_message
+            import re
+
+            localized_detail = translate_cli_message(detail)
+            if localized_detail:
+                detail_text = localized_detail[:300]
+            elif re.search(r"[\u4e00-\u9fff]", detail):
+                detail_text = detail[:300]
+            else:
+                detail_text = "详细诊断信息已写入日志，请查看日志或重试。"
+            detail_label = make_label(detail_text, "muted", wrap=True)
             detail_label.setProperty("color", "muted")
             col.addWidget(detail_label)
         row.addLayout(col, 1)

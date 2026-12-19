@@ -41,8 +41,11 @@ from ..core.models import (
     format_reset_count,
     format_reset_credit_expiry,
 )
+from ..core import privacy
+from ..core.privacy import mask_text
 from ..core.redaction import redact_text
 from . import icons
+from .privacy_ui import apply_mosaic
 from .widgets import (
     Avatar,
     Badge,
@@ -57,6 +60,19 @@ from .widgets import (
 
 def _dialog_title_bar(dialog: QDialog, title: str) -> None:
     dialog.setWindowTitle(f"{title} - {APP_NAME}")
+
+
+def _masked_label(text: str | None, role: str | None = None, wrap: bool = False) -> QLabel:
+    """可能被打码的标签；开启打码时随机替换文本并叠加马赛克。"""
+    label = make_label(mask_text(text) or "", role, wrap=wrap)
+    apply_mosaic(label)
+    return label
+
+
+def _masked_avatar(name: str, size: int) -> Avatar:
+    avatar = Avatar(mask_text(name) or "?", size)
+    apply_mosaic(avatar)
+    return avatar
 
 
 def show_error(parent: QWidget | None, title: str, message: str, detail: str = "") -> None:
@@ -99,17 +115,19 @@ class RenameDialog(QDialog):
 
         header = QHBoxLayout()
         header.setSpacing(10)
-        avatar = Avatar(account.display_name, 36)
+        avatar = _masked_avatar(account.display_name, 36)
         header.addWidget(avatar)
         info = QVBoxLayout()
         info.setSpacing(2)
-        info.addWidget(make_label(account.display_name, "cardTitle"))
-        info.addWidget(make_label(account.email or "（无邮箱）", "small"))
+        info.addWidget(_masked_label(account.display_name, "cardTitle"))
+        info.addWidget(_masked_label(account.email or "（无邮箱）", "small"))
         header.addLayout(info, 1)
         layout.addLayout(header)
 
-        layout.addWidget(make_label("账号昵称（alias）", "secondary"))
+        layout.addWidget(make_label("账号昵称", "secondary"))
         self.input = QLineEdit(account.alias or "")
+        if privacy.is_enabled():
+            self.input.setEchoMode(QLineEdit.EchoMode.Password)
         self.input.setPlaceholderText("例如：工作号、个人号")
         self.input.setMaxLength(40)
         self.input.setClearButtonEnabled(True)
@@ -169,19 +187,20 @@ class RemoveConfirmDialog(QDialog):
         layout.setContentsMargins(22, 20, 22, 18)
         layout.setSpacing(12)
 
-        title = make_label(f"确定要移除 {account.display_name} 吗？", "cardTitle")
+        title = make_label(f"确定要移除 {mask_text(account.display_name)} 吗？", "cardTitle")
         layout.addWidget(title)
 
         card = Card(padding=12, spacing=4)
-        email_label = make_label(account.email or "（无邮箱）", "secondary")
-        email_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        email_label = _masked_label(account.email or "（无邮箱）", "secondary")
+        if not privacy.is_enabled():
+            email_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         card.vbox.addWidget(email_label)
         card.vbox.addWidget(make_label(f"订阅类型：{format_plan(account.plan)}", "muted"))
         layout.addWidget(card)
 
         warn_text = (
-            "移除后，该账号保存在本机的登录凭证快照会被删除，之后无法再切换回此账号（需要重新登录添加）。"
-            "此操作不会删除 Codex 的历史对话或工作区数据。"
+            "移除后，该账号保存在本机的登录凭证快照会被删除，之后需要重新登录才能再次添加此账号。"
+            "Codex 的历史对话与工作区数据保留在原处。"
         )
         if account.active:
             warn_text += "\n\n该账号当前正在使用中：移除后请重启 Codex 客户端，新激活的账号才会生效。"
@@ -226,11 +245,11 @@ class ResetCreditConfirmDialog(QDialog):
 
         header = QHBoxLayout()
         header.setSpacing(10)
-        header.addWidget(Avatar(account.display_name, 36))
+        header.addWidget(_masked_avatar(account.display_name, 36))
         info = QVBoxLayout()
         info.setSpacing(2)
-        info.addWidget(make_label(account.display_name, "cardTitle"))
-        info.addWidget(make_label(account.email or "（无邮箱）", "small"))
+        info.addWidget(_masked_label(account.display_name, "cardTitle"))
+        info.addWidget(_masked_label(account.email or "（无邮箱）", "small"))
         header.addLayout(info, 1)
         layout.addLayout(header)
 
@@ -248,10 +267,10 @@ class ResetCreditConfirmDialog(QDialog):
         layout.addWidget(card)
 
         warn_text = (
-            f"将调用 codex-auth reset，为 {account.display_name} 消耗 1 张最早过期的重置额度卡，"
+            f"将调用 codex-auth reset，为 {mask_text(account.display_name)} 消耗 1 张最早过期的重置额度卡，"
             "以重置该账号的用量限制。\n"
             "该操作会修改服务端账号状态，消耗后通常不可撤销，请确认确实需要后再继续。\n"
-            "只影响该账号，不会切换账号，也不会修改历史对话或工作区数据。"
+            "只影响该账号；当前账号、历史对话与工作区数据保持原样。"
         )
         layout.addWidget(Banner(warn_text, tone="warning"))
 
@@ -304,14 +323,15 @@ class SwitchSuccessDialog(QDialog):
 
         header = QHBoxLayout()
         header.setSpacing(12)
-        header.addWidget(Avatar(account.display_name, 40))
+        header.addWidget(_masked_avatar(account.display_name, 40))
         info = QVBoxLayout()
         info.setSpacing(3)
         info.addWidget(make_label(headline, "cardTitle"))
         identity = account.email or account.display_name
-        info.addWidget(make_label(f"当前账号：{account.alias or account.identity_label}", "secondary"))
+        identity_label = account.alias or account.identity_label
+        info.addWidget(make_label(f"当前账号：{mask_text(identity_label)}", "secondary"))
         if account.alias and account.email:
-            info.addWidget(make_label(account.email, "muted"))
+            info.addWidget(_masked_label(account.email, "muted"))
         header.addLayout(info, 1)
         header.addWidget(Badge(format_plan(account.plan), "outline"), 0, Qt.AlignmentFlag.AlignTop)
         layout.addLayout(header)
@@ -328,7 +348,7 @@ class SwitchSuccessDialog(QDialog):
 
         isolation = Banner(
             "提示：Codex 的历史对话按账号隔离显示。如果切换后看不到原有对话，这是账号隔离机制，"
-            "原历史数据并未被删除；切换回原账号即可查看。本工具不会修改或删除任何历史对话数据。",
+            "原历史数据保留在原处；切换回原账号即可查看。",
             tone="info",
             icon_name="shield",
         )
@@ -387,8 +407,8 @@ class LoginDialog(QDialog):
 
         layout.addWidget(make_label("添加账号", "cardTitle"))
         desc = make_label(
-            "通过官方 codex-auth login 登录新的 ChatGPT 账号。登录成功后账号会被添加到本机，"
-            "并自动设为当前账号。登录过程在后台运行，不会阻塞界面。",
+            "通过官方 codex-auth 登录命令添加新的 ChatGPT 账号。登录成功后账号会被保存到本机，"
+            "并自动设为当前账号。登录过程在后台运行。",
             "secondary",
             wrap=True,
         )
@@ -399,7 +419,7 @@ class LoginDialog(QDialog):
         method_row.addWidget(make_label("登录方式", "secondary"))
         self.method_combo = QComboBox()
         self.method_combo.addItem("设备码登录（推荐，在浏览器输入设备码）", "device")
-        self.method_combo.addItem("浏览器登录（codex login 自动打开浏览器）", "browser")
+        self.method_combo.addItem("浏览器登录（由 codex 登录命令自动打开浏览器）", "browser")
         self.method_combo.setMinimumWidth(300)
         method_row.addWidget(self.method_combo, 1)
         layout.addLayout(method_row)
@@ -644,8 +664,8 @@ class RestorePreviewDialog(QDialog):
         self._update_client_banner(client_running)
 
         notes = [
-            "恢复只会补齐或覆盖备份中列出的工作区数据，不会删除工作区中多出来的历史文件。",
-            "登录凭证（auth.json、accounts/、registry.json、.sandbox-secrets 等）永远不在备份与恢复范围内。",
+            "恢复只补齐或覆盖备份中列出的工作区数据，工作区中额外的历史文件会保留。",
+            "登录凭证（auth.json、accounts/、registry.json、.sandbox-secrets 等）不在备份与恢复范围内。",
             "恢复前会自动为当前工作区创建一份安全备份，以便需要时回退。",
         ]
         notes.extend(preview.warnings)
@@ -689,7 +709,7 @@ class RestorePreviewDialog(QDialog):
         elif not preview.entries:
             layout.addWidget(make_label("备份中没有可恢复的文件", "muted"))
 
-        self.checkbox = QCheckBox("我已了解风险：恢复会覆盖目标工作区中的同名文件，且已退出 Codex 客户端")
+        self.checkbox = QCheckBox("确认恢复：恢复会覆盖目标工作区中的同名文件，且已退出 Codex 客户端")
         self.checkbox.setEnabled(not client_running)
         layout.addWidget(self.checkbox)
 
@@ -860,3 +880,46 @@ class BackupResultDialog(QDialog):
                 os.startfile(os.path.dirname(path))  # type: ignore[attr-defined]
         except OSError:
             QDesktopServices.openUrl(QUrl.fromLocalFile(os.path.dirname(path)))
+
+
+# ---------------------------------------------------------------------------
+# 已有多窗口提示
+# ---------------------------------------------------------------------------
+
+class AlreadyRunningDialog(QDialog):
+    """重复启动时的提示：点击按钮后切换到已有窗口，不再新开程序。"""
+
+    def __init__(self, parent: QWidget | None = None):
+        super().__init__(parent)
+        _dialog_title_bar(self, "已有窗口正在运行")
+        self.setModal(True)
+        self.setMinimumWidth(460)
+        self.open_requested = False
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(22, 20, 22, 18)
+        layout.setSpacing(12)
+
+        layout.addWidget(make_label("检测到已有窗口正在运行", "cardTitle"))
+        layout.addWidget(
+            make_label(
+                "本机已有一个 Codex Auth GUI 窗口正在运行。点击“打开已有窗口”会切换到原来的窗口，本次不会新开一个程序。",
+                "secondary",
+                wrap=True,
+            )
+        )
+
+        buttons = QHBoxLayout()
+        buttons.addStretch(1)
+        close_btn = make_button("关闭", variant="ghost", on_click=self.reject)
+        self.open_btn = make_button(
+            "打开已有窗口", icon_name="overview", variant="primary", on_click=self._open_existing
+        )
+        self.open_btn.setDefault(True)
+        buttons.addWidget(close_btn)
+        buttons.addWidget(self.open_btn)
+        layout.addLayout(buttons)
+
+    def _open_existing(self) -> None:
+        self.open_requested = True
+        self.accept()

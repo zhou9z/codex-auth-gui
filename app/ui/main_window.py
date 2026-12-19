@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
 from .. import APP_NAME, __version__
 from ..controller import AppController
 from ..core.models import format_percent, format_reset_credit_expiry
+from ..core.privacy import mask_text
 from ..core.settings import AppSettings
 from . import icons
 from . import theme as theme_mod
@@ -30,7 +31,7 @@ from .pages.backup import BackupPage
 from .pages.overview import OverviewPage
 from .pages.settings_page import SettingsPage
 from .tray import TrayController
-from .widgets import make_label, repolish
+from .widgets import make_button, make_label, repolish
 
 NAV_ITEMS = (
     ("overview", "总览", "overview"),
@@ -100,6 +101,15 @@ class MainWindow(QMainWindow):
             side_layout.addWidget(button)
             self.nav_buttons[key] = button
         side_layout.addStretch(1)
+        self.mask_btn = make_button(
+            "敏感信息打码",
+            icon_name="eye_off",
+            size="sm",
+            checkable=True,
+            on_click=self._on_mask_clicked,
+        )
+        self.mask_btn.setToolTip("开启后对界面显示的账号名、邮箱等敏感信息随机替换并叠加马赛克")
+        side_layout.addWidget(self.mask_btn)
         side_layout.addSpacing(8)
 
         footer_sep = QFrame()
@@ -243,8 +253,17 @@ class MainWindow(QMainWindow):
 
     # -- 状态更新 ---------------------------------------------------------
 
+    def _on_mask_clicked(self, checked: bool) -> None:
+        self.controller.set_privacy_masked(checked)
+
     def _on_state_changed(self) -> None:
         state = self.controller.state
+        masked = state.privacy_masked
+        self.mask_btn.blockSignals(True)
+        self.mask_btn.setChecked(masked)
+        self.mask_btn.blockSignals(False)
+        self.mask_btn.setText("已开启打码 · 点击恢复" if masked else "敏感信息打码")
+        self.mask_btn.setToolTip("当前已打码，点击关闭打码" if masked else "开启后对界面显示的账号名、邮箱等敏感信息随机替换并叠加马赛克")
         if state.cli_error is not None and not state.cli_ready:
             self.sidebar_status.setText("codex-auth 不可用\n请检查安装")
             self.sidebar_status.setProperty("color", "danger")
@@ -320,15 +339,15 @@ class MainWindow(QMainWindow):
             show_info(
                 self,
                 "账号已移除",
-                f"已移除当前正在使用的账号 {account.identity_label}。\n"
+                f"已移除当前正在使用的账号 {mask_text(account.identity_label)}。\n"
                 "请重启 Codex 客户端，使新激活的账号生效。",
             )
         else:
-            self.show_toast(f"已移除账号 {account.display_name}")
+            self.show_toast(f"已移除账号 {mask_text(account.display_name)}")
 
     def _on_account_renamed(self, account, alias) -> None:
         if alias:
-            self.show_toast(f"已更新账号昵称：{alias}")
+            self.show_toast(f"已更新账号昵称：{mask_text(alias)}")
         else:
             self.show_toast("已清除账号昵称")
 
@@ -338,9 +357,9 @@ class MainWindow(QMainWindow):
         if current is not None:
             account = current
         if result.outcome == "already_redeemed":
-            lines = ["该重置额度此前已被兑换（already_redeemed），本次未重复消耗。"]
+            lines = ["该重置额度此前已被兑换，本次未重复消耗。"]
         else:
-            lines = [f"已为 {account.display_name} 使用 1 次重置额度。"]
+            lines = [f"已为 {mask_text(account.display_name)} 使用 1 次重置额度。"]
         if result.remaining_credits is not None:
             lines.append(f"剩余可用重置额度：{result.remaining_credits} 次")
         else:
@@ -375,5 +394,5 @@ class MainWindow(QMainWindow):
             return
         self.tray_controller.notify(
             "额度已恢复",
-            f"{item.account_label} 的{item.window_label}已重置，当前剩余 {format_percent(item.current_remaining)}。",
+            f"{mask_text(item.account_label)} 的{item.window_label}已重置，当前剩余 {format_percent(item.current_remaining)}。",
         )

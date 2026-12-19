@@ -35,6 +35,7 @@ from ..widgets import (
 from . import BasePage
 
 _INTERVAL_CHOICES = [(60, "1 分钟"), (300, "5 分钟"), (900, "15 分钟"), (1800, "30 分钟"), (3600, "60 分钟")]
+_PRICE_INTERVAL_CHOICES = _INTERVAL_CHOICES
 
 
 class SettingsPage(BasePage):
@@ -90,15 +91,37 @@ class SettingsPage(BasePage):
         )
         refresh_card.vbox.addWidget(Separator())
         self.mode_combo = QComboBox()
-        self.mode_combo.addItem("API 刷新（默认，更准确）", "api")
+        self.mode_combo.addItem("接口刷新（默认，更准确）", "api")
         self.mode_combo.addItem("仅本地数据（不联网）", "local")
         self.mode_combo.currentIndexChanged.connect(self._on_mode_changed)
         refresh_card.vbox.addWidget(
             self._setting_row(
                 "刷新方式",
-                "API 刷新：使用 codex-auth 默认方式，由其向 OpenAI 读取最新用量（需要联网与 curl）。\n"
-                "仅本地数据：使用 --skip-api，不发起网络请求，只读取本地缓存/会话数据，可能滞后数小时。",
+                "接口刷新：使用 codex-auth 默认方式，由其向 OpenAI 读取最新用量（需要联网与 curl）。\n"
+                "仅本地数据：使用 --skip-api，只读取本地缓存/会话数据，可能滞后数小时。",
                 self.mode_combo,
+            )
+        )
+        refresh_card.vbox.addWidget(Separator())
+        self.price_switch = ToggleSwitch()
+        self.price_switch.toggled.connect(self._on_price_toggled)
+        refresh_card.vbox.addWidget(
+            self._setting_row(
+                "显示日抛账号价格卡片",
+                "在总览页右下角显示 PriceAI 的日抛账号最低价卡片，点击可跳转到 PriceAI 查看实时价格。默认关闭。",
+                self.price_switch,
+            )
+        )
+        refresh_card.vbox.addWidget(Separator())
+        self.price_interval_combo = QComboBox()
+        for seconds, label in _PRICE_INTERVAL_CHOICES:
+            self.price_interval_combo.addItem(label, seconds)
+        self.price_interval_combo.currentIndexChanged.connect(self._on_price_interval_changed)
+        refresh_card.vbox.addWidget(
+            self._setting_row(
+                "价格卡片刷新间隔",
+                "按设定间隔自动刷新价格（1 分钟到 60 分钟）。PriceAI 快照约每 5 分钟更新一次，间隔过短不会获得更快更新。",
+                self.price_interval_combo,
             )
         )
         layout.addWidget(refresh_card)
@@ -115,7 +138,7 @@ class SettingsPage(BasePage):
         cb_layout.addWidget(self.client_status_label)
         cb_layout.addWidget(
             make_label(
-                "本工具只负责检测、启动与在确认后重启官方 Codex 客户端，不修改官方客户端文件，也不启用实验性热切换功能。",
+                "本工具负责检测、启动与在确认后重启官方 Codex 客户端。",
                 "small",
                 wrap=True,
             )
@@ -188,7 +211,7 @@ class SettingsPage(BasePage):
         bb_row.addLayout(btn_col)
         backup_card.vbox.addLayout(bb_row)
         backup_card.vbox.addWidget(
-            make_label("更改目录不会移动已有备份文件；新的备份会保存到新目录。备份默认排除登录凭证等敏感数据。", "muted", wrap=True)
+            make_label("更改目录后，新的备份会保存到新目录，已有备份文件保留在原位置。备份默认排除登录凭证等敏感数据。", "muted", wrap=True)
         )
         layout.addWidget(backup_card)
 
@@ -202,7 +225,7 @@ class SettingsPage(BasePage):
         env_card.vbox.addLayout(env_title)
         self.cli_path_label = self._env_row(env_card, "codex-auth 路径")
         self.cli_version_label = self._env_row(env_card, "codex-auth 版本")
-        self.cli_api_label = self._env_row(env_card, "JSON 接口状态")
+        self.cli_api_label = self._env_row(env_card, "接口状态")
         self.codex_cli_label = self._env_row(env_card, "Codex CLI")
         self.data_dir_label = self._env_row(env_card, "应用数据目录")
         layout.addWidget(env_card)
@@ -252,11 +275,12 @@ class SettingsPage(BasePage):
             (self.theme_combo, settings.theme),
             (self.interval_combo, settings.auto_refresh_interval),
             (self.mode_combo, settings.refresh_mode),
+            (self.price_interval_combo, settings.daily_price_interval),
         ]
         for combo, value in controls:
             combo.blockSignals(True)
             index = combo.findData(value)
-            if index < 0 and combo is self.interval_combo:
+            if index < 0 and combo in (self.interval_combo, self.price_interval_combo):
                 # 不在预设选项中的间隔，追加一个自定义项
                 combo.addItem(f"{value} 秒", value)
                 index = combo.findData(value)
@@ -264,6 +288,7 @@ class SettingsPage(BasePage):
             combo.blockSignals(False)
         for switch, value in (
             (self.auto_switch, settings.auto_refresh_enabled),
+            (self.price_switch, settings.daily_price_enabled),
             (self.minimize_switch, settings.minimize_to_tray),
             (self.autostart_switch, self._autostart_actual),
             (self.notify_switch, settings.notifications_enabled),
@@ -285,18 +310,21 @@ class SettingsPage(BasePage):
             (self.theme_combo, settings.theme),
             (self.interval_combo, settings.auto_refresh_interval),
             (self.mode_combo, settings.refresh_mode),
+            (self.price_interval_combo, settings.daily_price_interval),
         ):
             if combo.currentData() != value:
                 combo.blockSignals(True)
                 index = combo.findData(value)
-                if index < 0 and combo is self.interval_combo:
+                if index < 0 and combo in (self.interval_combo, self.price_interval_combo):
                     combo.addItem(f"{value} 秒", value)
                     index = combo.findData(value)
                 combo.setCurrentIndex(max(0, index))
                 combo.blockSignals(False)
         self.interval_combo.setEnabled(settings.auto_refresh_enabled)
+        self.price_interval_combo.setEnabled(settings.daily_price_enabled)
         for switch, value in (
             (self.auto_switch, settings.auto_refresh_enabled),
+            (self.price_switch, settings.daily_price_enabled),
             (self.minimize_switch, settings.minimize_to_tray),
             (self.autostart_switch, self._autostart_actual),
             (self.notify_switch, settings.notifications_enabled),
@@ -336,7 +364,7 @@ class SettingsPage(BasePage):
         elif state.cli_info.available:
             verified = self.controller.cli.json_api_verified if self.controller.cli is not None else None
             if verified is True:
-                self.cli_api_label.setText("已验证（schema_version = 1）")
+                self.cli_api_label.setText("已验证（接口版本 1）")
                 self.cli_api_label.setProperty("color", "success")
             elif verified is False:
                 self.cli_api_label.setText("不可用")
@@ -378,6 +406,14 @@ class SettingsPage(BasePage):
         if value:
             self.controller.update_settings(refresh_mode=value)
 
+    def _on_price_toggled(self, checked: bool) -> None:
+        self.controller.update_settings(daily_price_enabled=checked)
+
+    def _on_price_interval_changed(self) -> None:
+        value = self.price_interval_combo.currentData()
+        if value:
+            self.controller.update_settings(daily_price_interval=int(value))
+
     def _on_minimize_toggled(self, checked: bool) -> None:
         self.controller.update_settings(minimize_to_tray=checked)
 
@@ -388,7 +424,7 @@ class SettingsPage(BasePage):
             self.controller.update_settings(autostart=checked)
             self.main_window.show_toast("已开启开机自启动" if checked else "已关闭开机自启动")
         except OSError as exc:
-            show_error(self.window(), "设置开机自启动失败", f"无法写入 Windows 启动项：{exc}")
+            show_error(self.window(), "设置开机自启动失败", "无法写入 Windows 启动项，请检查当前用户权限后重试。")
             self.autostart_switch.blockSignals(True)
             self.autostart_switch.setChecked(is_autostart_enabled())
             self.autostart_switch.blockSignals(False)

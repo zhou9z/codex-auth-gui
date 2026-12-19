@@ -131,6 +131,16 @@ QFrame#card[active="true"] {
     border: 1px solid $border_strong;
 }
 
+QFrame#priceCard {
+    background-color: $card;
+    border: 1px solid $border;
+    border-radius: 12px;
+}
+QFrame#priceCard:hover {
+    background-color: $card_hover;
+    border-color: $border_strong;
+}
+
 QFrame#innerCard {
     background-color: $bg_elevated;
     border: 1px solid $border;

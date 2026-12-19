@@ -1,12 +1,12 @@
 """Codex 工作区本地备份与恢复。
 
-安全原则：
-- 只备份白名单类别中的工作区数据（历史会话、会话索引、工作区配置、状态数据库）。
-- 登录凭证（auth.json、accounts/、registry.json、.sandbox-secrets 等）永远不纳入备份，
-  恢复时也会再次拒绝任何受保护路径。
-- 恢复必须经过预览与显式确认（由界面层保证），且默认先为当前工作区创建安全备份。
+备份范围与流程：
+- 备份白名单类别中的工作区数据（历史会话、会话索引、工作区配置、状态数据库）。
+- 登录凭证（auth.json、accounts/、registry.json、.sandbox-secrets 等）保留在原处，排除在备份内容之外，
+  恢复时也会跳过受保护路径。
+- 恢复经过预览与显式确认（由界面层保证），默认先为当前工作区创建安全备份。
 - SQLite 数据库使用 SQLite 在线备份 API 获取一致性快照；恢复时同时清理旧的 -wal/-shm 文件。
-- 恢复只覆盖/补齐备份中列出的文件，不删除工作区中多出来的历史文件。
+- 恢复覆盖或补齐备份中列出的文件，工作区中多出来的历史文件保留在原处。
 """
 
 from __future__ import annotations
@@ -181,7 +181,7 @@ def normalize_relpath(rel: str) -> str:
 
 
 def is_protected_relpath(rel: str) -> bool:
-    """判断相对路径是否属于受保护/敏感数据（永不备份、永不恢复）。"""
+    """判断相对路径是否属于受保护/敏感数据（备份与恢复时跳过）。"""
     rel = normalize_relpath(rel)
     if not rel:
         return True
@@ -345,7 +345,7 @@ def _sqlite_backup(src: Path, dest: Path, cancel_event: threading.Event | None =
         src_con.backup(dst_con, pages=512, progress=_on_progress, sleep=0)
     except sqlite3.Error as exc:
         raise BackupError(
-            f"数据库快照失败（{src.name}）：{exc}。请尝试关闭 Codex 客户端后重试",
+            f"数据库快照失败（{src.name}）。请尝试关闭 Codex 客户端后重试",
             detail=str(exc),
         ) from exc
     finally:
@@ -361,7 +361,7 @@ def _sqlite_backup(src: Path, dest: Path, cancel_event: threading.Event | None =
                 pass
     check = _sqlite_quick_check(dest)
     if check.lower() != "ok":
-        raise BackupError(f"数据库快照完整性检查未通过（{src.name}）：{check}")
+        raise BackupError(f"数据库快照完整性检查未通过（{src.name}），请重试或关闭 Codex 客户端后重新备份", detail=check)
     return check
 
 
@@ -710,7 +710,7 @@ class WorkspaceBackupManager:
             try:
                 digest = _sha256_file(file_path)
             except OSError as exc:
-                issues.append(f"读取失败：{rel}（{exc}）")
+                issues.append(f"读取失败：{rel}（文件可能被占用或没有访问权限）")
                 continue
             if digest != entry.get("sha256"):
                 issues.append(f"SHA-256 校验失败：{rel}")
@@ -718,7 +718,7 @@ class WorkspaceBackupManager:
             if entry.get("kind") == "sqlite":
                 check = _sqlite_quick_check(file_path)
                 if check.lower() != "ok":
-                    issues.append(f"SQLite 完整性检查失败：{rel}（{check}）")
+                    issues.append(f"数据库完整性检查失败：{rel}")
                     continue
             checked += 1
 
@@ -924,7 +924,7 @@ class WorkspaceBackupManager:
             except OSError as exc:
                 _silent_unlink(tmp_path)
                 hint = f"；当前工作区的安全备份位于：{safety_path}" if safety_path else ""
-                raise BackupError(f"恢复文件失败（{rel}）：{exc}{hint}", detail=str(exc)) from exc
+                raise BackupError(f"恢复文件失败（{rel}）：文件可能被占用或没有访问权限，请重试{hint}", detail=str(exc)) from exc
         if progress is not None:
             progress(OperationProgress("done", "", total, total, 0, 0))
         categories = manifest.get("categories")
