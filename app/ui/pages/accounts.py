@@ -205,7 +205,7 @@ class AccountsPage(BasePage):
         self.refresh_active_btn = make_button(
             "仅刷新当前",
             icon_name="refresh",
-            tooltip="只刷新当前账号的用量数据（codex-auth list --active），其他账号沿用上次数据",
+            tooltip="刷新当前账号的用量数据（codex-auth list --active），其他账号沿用上次数据",
             on_click=lambda: controller.refresh_async(manual=True, active_only=True),
         )
         self.refresh_btn = make_button("刷新", icon_name="refresh", on_click=lambda: controller.refresh_async(manual=True))

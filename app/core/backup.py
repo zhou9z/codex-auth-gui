@@ -69,7 +69,7 @@ CATEGORY_DEFS: tuple[CategoryDef, ...] = (
     CategoryDef(
         "config",
         "工作区配置",
-        "config.toml 与 AGENTS.md（若检测到疑似密钥/令牌，默认不勾选）",
+        "config.toml 与 AGENTS.md（检测到疑似密钥/令牌时默认取消勾选）",
     ),
 )
 CATEGORY_IDS = tuple(defn.id for defn in CATEGORY_DEFS)
@@ -455,7 +455,7 @@ class WorkspaceBackupManager:
             default_selected = available
             if contains_secrets:
                 default_selected = False
-                warning = "检测到疑似密钥/令牌字段，为避免敏感数据进入备份，默认不勾选"
+                warning = "检测到疑似密钥/令牌字段，默认取消勾选"
             elif not available:
                 warning = "当前工作区未找到该类别的文件"
             infos.append(

@@ -235,7 +235,7 @@ class RemoveConfirmDialog(QDialog):
 # ---------------------------------------------------------------------------
 
 class ResetCreditConfirmDialog(QDialog):
-    """手动使用重置额度前的二次确认；不勾选确认项无法继续。"""
+    """手动使用重置额度前的二次确认；勾选确认项后继续。"""
 
     def __init__(self, account: Account, parent: QWidget | None = None):
         super().__init__(parent)
@@ -275,7 +275,7 @@ class ResetCreditConfirmDialog(QDialog):
             f"将调用 codex-auth reset，为 {mask_text(account.display_name)} 消耗 1 张最早过期的重置额度卡，"
             "以重置该账号的用量限制。\n"
             "该操作会修改服务端账号状态，消耗后通常不可撤销，请确认确实需要后再继续。\n"
-            "只影响该账号；当前账号、历史对话与工作区数据保持原样。"
+            "操作对象为该账号；当前账号、历史对话与工作区数据保持原样。"
         )
         layout.addWidget(Banner(warn_text, tone="warning"))
 
@@ -764,8 +764,8 @@ class RestorePreviewDialog(QDialog):
         self._update_client_banner(client_running)
 
         notes = [
-            "恢复只补齐或覆盖备份中列出的工作区数据，工作区中额外的历史文件会保留。",
-            "登录凭证（auth.json、accounts/、registry.json、.sandbox-secrets 等）不在备份与恢复范围内。",
+            "恢复会补齐或覆盖备份中列出的工作区数据，工作区中额外的历史文件保留。",
+            "登录凭证（auth.json、accounts/、registry.json、.sandbox-secrets 等）保留在原处。",
             "恢复前会自动为当前工作区创建一份安全备份，以便需要时回退。",
         ]
         notes.extend(preview.warnings)
@@ -1003,7 +1003,7 @@ class AlreadyRunningDialog(QDialog):
         layout.addWidget(make_label("检测到已有窗口正在运行", "cardTitle"))
         layout.addWidget(
             make_label(
-                "本机已有一个 Codex Auth GUI 窗口正在运行。点击“打开已有窗口”会切换到原来的窗口，本次不会新开一个程序。",
+                "本机已有一个 Codex Auth GUI 窗口正在运行。点击“打开已有窗口”会切换到原来的窗口。",
                 "secondary",
                 wrap=True,
             )
@@ -1086,7 +1086,7 @@ class AdvancedSettingsDialog(QDialog):
         diag_card.vbox.addWidget(self.log_dir_label)
         diag_card.vbox.addWidget(
             make_label(
-                "诊断包包含运行环境摘要、已脱敏日志与设置文件，不包含账号凭证。",
+                "诊断包包含运行环境摘要、已脱敏日志与设置文件。",
                 "muted",
                 wrap=True,
             )

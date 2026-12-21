@@ -173,7 +173,7 @@ class BackupPage(BasePage):
         self.root_layout.addWidget(
             self.build_header(
                 "工作区备份",
-                "本地备份与恢复 Codex 工作区数据，默认排除登录凭证",
+                "本地备份与恢复 Codex 工作区数据（历史会话、索引、配置与状态数据库）",
                 [open_dir_btn, refresh_btn],
             )
         )
@@ -224,8 +224,7 @@ class BackupPage(BasePage):
         safety_row.addWidget(lock_icon)
         safety_row.addWidget(
             make_label(
-                "默认排除登录凭证与敏感数据：auth.json、accounts/、registry.json、.sandbox-secrets/ 等；"
-                "备份保存在本机。",
+                "备份范围为历史会话、会话索引、工作区配置与状态数据库；登录凭证（auth.json、accounts/、registry.json 等）保留在原处，备份保存在本机。",
                 "muted",
                 wrap=True,
             ),

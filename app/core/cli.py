@@ -2,7 +2,7 @@
 
 - 调用本机已安装的 codex-auth 完成账号管理、切换与重置等操作。
 - 结构化数据统一使用官方 `--json` 接口（schema_version = 1）。
-- 本模块不依赖 Qt，便于单元测试。
+- 本模块独立于 Qt，便于单元测试。
 """
 
 from __future__ import annotations
@@ -405,7 +405,7 @@ class CliClient:
         return SwitchResult(account=account, daemon=daemon, was_previous=was_previous)
 
     def switch_account(self, account_key: str, timeout: float | None = None) -> SwitchResult:
-        # --no-restart-daemon：不做可能中断会话的守护进程重启，只做非破坏性重载
+        # --no-restart-daemon：非破坏性重载凭证，保留正在运行的守护进程与已连接会话
         doc, _ = self.run_json(
             ["switch", account_key, "--json", "--no-restart-daemon"],
             timeout=timeout if timeout is not None else 30.0,

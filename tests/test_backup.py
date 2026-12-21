@@ -115,7 +115,7 @@ def test_create_backup_excludes_sensitive_and_secret_config(tmp_path):
     assert "state_5.sqlite" in paths
     assert "sqlite/codex.db" in paths
     assert "session_index.jsonl" in paths
-    assert "config.toml" not in paths  # 含密钥，默认排除
+    assert "config.toml" not in paths  # 含密钥，默认取消勾选
     for bad in ("auth.json", "accounts/abc.auth.json", "registry.json", "logs_2.sqlite", ".sandbox-secrets/secret.txt"):
         assert bad not in paths
     backup_files = {

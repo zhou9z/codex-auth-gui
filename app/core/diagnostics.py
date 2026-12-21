@@ -11,7 +11,7 @@ from .. import APP_NAME, __version__
 
 
 def build_diagnostics_text(controller) -> str:
-    """生成不包含账号凭证的运行环境摘要。"""
+    """生成运行环境摘要。"""
     state = controller.state
     info = state.cli_info
     client = state.client_info

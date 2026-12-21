@@ -1,4 +1,4 @@
-"""pytest 公共配置与夹具（全部使用模拟数据，不触碰真实账号凭证）。"""
+"""pytest 公共配置与夹具（使用模拟数据）。"""
 
 from __future__ import annotations
 

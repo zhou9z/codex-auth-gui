@@ -651,7 +651,7 @@ class AppController(QObject):
     # -- 手动使用重置额度 ---------------------------------------------------
 
     def reset_account(self, account: Account) -> bool:
-        """消费该账号最早过期的 1 张重置额度卡；仅由手动确认后调用。"""
+        """消费该账号最早过期的 1 张重置额度卡；由手动确认后调用。"""
         if not self._begin_operation("正在使用重置额度…"):
             return False
         service = self.service

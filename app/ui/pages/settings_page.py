@@ -87,7 +87,7 @@ class SettingsPage(BasePage):
             self.interval_combo.addItem(label, seconds)
         self.interval_combo.currentIndexChanged.connect(self._on_interval_changed)
         refresh_card.vbox.addWidget(
-            self._setting_row("自动刷新间隔", "为避免频繁请求，间隔范围为 1 分钟到 60 分钟。", self.interval_combo)
+            self._setting_row("自动刷新间隔", "间隔范围为 1 分钟到 60 分钟。", self.interval_combo)
         )
         refresh_card.vbox.addWidget(Separator())
         self.mode_combo = QComboBox()
@@ -98,7 +98,7 @@ class SettingsPage(BasePage):
             self._setting_row(
                 "刷新方式",
                 "接口刷新：使用 codex-auth 默认方式，由其向 OpenAI 读取最新用量（需要联网与 curl）。\n"
-                "仅本地数据：使用 --skip-api，只读取本地缓存/会话数据，可能滞后数小时。",
+                "仅本地数据：使用 --skip-api 读取本地缓存/会话数据，可能滞后数小时。",
                 self.mode_combo,
             )
         )
@@ -120,7 +120,7 @@ class SettingsPage(BasePage):
         refresh_card.vbox.addWidget(
             self._setting_row(
                 "价格卡片刷新间隔",
-                "按设定间隔自动刷新价格（1 分钟到 60 分钟）。PriceAI 快照约每 5 分钟更新一次，间隔过短不会获得更快更新。",
+                "按设定间隔自动刷新价格（1 分钟到 60 分钟）。PriceAI 快照约每 5 分钟更新一次。",
                 self.price_interval_combo,
             )
         )
@@ -172,7 +172,7 @@ class SettingsPage(BasePage):
         tray_card.vbox.addWidget(
             self._setting_row(
                 "开机自启动",
-                "登录 Windows 后自动启动本程序并最小化到系统托盘（仅写入当前用户的启动项）。",
+                "登录 Windows 后自动启动本程序并最小化到系统托盘（写入当前用户的启动项）。",
                 self.autostart_switch,
             )
         )
@@ -221,7 +221,7 @@ class SettingsPage(BasePage):
         bb_row.addLayout(btn_col)
         backup_card.vbox.addLayout(bb_row)
         backup_card.vbox.addWidget(
-            make_label("更改目录后，新的备份会保存到新目录，已有备份文件保留在原位置。备份默认排除登录凭证等敏感数据。", "muted", wrap=True)
+            make_label("更改目录后，新的备份会保存到新目录，已有备份文件保留在原位置。备份范围为工作区数据，登录凭证保留在原处。", "muted", wrap=True)
         )
         layout.addWidget(backup_card)
 
@@ -399,7 +399,7 @@ class SettingsPage(BasePage):
         from ...core.cli import find_codex_cli
 
         if getattr(self, "_codex_cli_text", None) is None:
-            self._codex_cli_text = find_codex_cli() or "未检测到（不影响账号管理，仅“登录状态”可能显示未知）"
+            self._codex_cli_text = find_codex_cli() or "未检测到（账号管理可正常使用，“登录状态”可能显示未知）"
         return self._codex_cli_text
 
     # -- 事件回调 ---------------------------------------------------------
