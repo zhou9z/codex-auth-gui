@@ -23,13 +23,13 @@ class AccountService:
         self._codex_exe: str | None = None
         self._codex_exe_resolved = False
 
-    def list_accounts(self, mode: str = "api") -> ListOutcome:
+    def list_accounts(self, mode: str = "api", active_only: bool = False) -> ListOutcome:
         """读取账号与用量。API 刷新不可用（缺少 curl）时自动回退到本地数据并给出提示。"""
         try:
-            accounts, _ = self.client.list_accounts(mode=mode)
+            accounts, _ = self.client.list_accounts(mode=mode, active_only=active_only)
         except CliExecutionError as exc:
             if mode == "api" and exc.code == "curl_unavailable":
-                accounts, _ = self.client.list_accounts(mode="local")
+                accounts, _ = self.client.list_accounts(mode="local", active_only=active_only)
                 return ListOutcome(
                     account_list=accounts,
                     warning="未找到 curl，无法执行 API 刷新，已改用本地数据（可能滞后）",

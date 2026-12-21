@@ -20,6 +20,7 @@ from app.core.service import AccountService
 from app.core.settings import AppSettings, SettingsStore
 from app.ui import theme as theme_mod
 from app.ui.dialogs import (
+    AdvancedSettingsDialog,
     AlreadyRunningDialog,
     LoginDialog,
     RenameDialog,
@@ -687,3 +688,351 @@ def test_already_running_dialog(app_env, qapp):
     dialog._open_existing()
     assert dialog.open_requested is True
     assert dialog.result() == dialog.DialogCode.Accepted
+
+
+def test_login_dialog_browser_split_menu_starts_with_selected_browser(app_env, qapp, monkeypatch, tmp_path):
+    from app.core.browser import BrowserInfo
+
+    controller, window, _theme, _store, _home, fake_cli = app_env
+    wrapper = tmp_path / "fake-login-browser.cmd"
+    wrapper.write_text(
+        f'@echo off\r\n"{sys.executable}" "{fake_cli.script}" %*\r\n', encoding="utf-8"
+    )
+    monkeypatch.setenv("FAKE_CLI_STATE", str(fake_cli.state_path))
+    state = fake_cli.read_state()
+    state["behavior"]["login_sleep"] = 0.05
+    fake_cli.write_state(state)
+    controller.cli = CliClient(str(wrapper), version="0.4.1")
+
+    dialog = LoginDialog(controller, window)
+    assert dialog.start_btn.text() == "使用默认浏览器开始登录"
+    assert dialog.start_btn.toolTip() == "使用系统默认浏览器打开登录页面并开始登录"
+    assert dialog.start_menu_btn.toolTip() == "选择其他浏览器开始登录"
+    assert dialog.start_btn.isEnabled() is True
+    assert dialog.start_menu_btn.isEnabled() is True
+    assert dialog.open_link_btn.toolTip() == "使用系统默认浏览器打开登录页面"
+
+    launched: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        "app.ui.dialogs.detect_browsers",
+        lambda: [
+            BrowserInfo("Chrome", r"C:\Browsers\chrome.exe"),
+            BrowserInfo("Firefox", r"C:\Browsers\firefox.exe"),
+        ],
+    )
+    monkeypatch.setattr(
+        "app.ui.dialogs.launch_browser",
+        lambda exe, url: launched.append((exe, url)) or True,
+    )
+    menu = dialog._build_browser_menu()
+    texts = [action.text() for action in menu.actions() if action.text()]
+    assert "使用 Chrome 开始登录" in texts
+    assert "使用 Firefox 开始登录" in texts
+    assert "选择其他浏览器…" in texts
+
+    chrome_action = next(action for action in menu.actions() if action.text() == "使用 Chrome 开始登录")
+    chrome_action.trigger()
+    assert controller._exclusive_count == 1
+    assert _wait_until(qapp, lambda: dialog.succeeded, timeout=8)
+    assert launched == [(r"C:\Browsers\chrome.exe", "https://example.com/device")]
+    assert dialog.result() == dialog.DialogCode.Accepted
+    controller.end_exclusive(refresh=False)
+
+    # 自定义 exe：文件选择后使用所选浏览器开始登录
+    dialog2 = LoginDialog(controller, window)
+    chosen: list[BrowserInfo] = []
+    monkeypatch.setattr(dialog2, "_start_with_browser", lambda browser: chosen.append(browser))
+    custom_exe = tmp_path / "my-browser.exe"
+    custom_exe.write_bytes(b"")
+    monkeypatch.setattr(
+        "app.ui.dialogs.QFileDialog.getOpenFileName",
+        lambda *a, **k: (str(custom_exe), ""),
+    )
+    dialog2._choose_browser_and_start()
+    assert chosen and chosen[0].executable == str(custom_exe)
+    assert dialog2._custom_browser is not None
+    dialog2.reject()
+    qapp.processEvents()
+
+
+def test_reset_credit_expiring_reminder_signal_and_toast(app_env, qapp, monkeypatch):
+    from app.core.models import AccountList, detect_expiring_reset_credits
+
+    controller, window, *_ = app_env
+    now = time.time()
+    soon = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now + 2 * 3600))
+    far = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now + 3 * 86400))
+    usage = {
+        "source": "api",
+        "updated_at": int(now),
+        "reset_credits": 2,
+        "reset_credit": [
+            {"id": "soon", "status": "available", "expires_at": soon, "title": "临期"},
+            {"id": "far", "status": "available", "expires_at": far, "title": "较晚"},
+        ],
+        "refresh": {"requested": True, "method": "api", "status": "ok"},
+    }
+    doc = {
+        "schema_version": 1,
+        "active_account_key": "user-1::acct-1",
+        "accounts": [make_account_doc("user-1::acct-1", "work@example.com", "工作号", "plus", True, usage=usage)],
+    }
+    controller.state.accounts = AccountList.from_dict(doc, now)
+    reminders = detect_expiring_reset_credits(controller.state.accounts, now)
+    assert len(reminders) == 1
+
+    received: list = []
+    controller.reset_credit_expiring.connect(received.append)
+    controller._check_reset_credit_reminders(controller.state.accounts)
+    assert len(received) == 1
+    assert received[0].card_count == 1
+    # 同一张卡只提醒一次
+    controller._check_reset_credit_reminders(controller.state.accounts)
+    assert len(received) == 1
+
+    toasts: list[str] = []
+    monkeypatch.setattr(window, "show_toast", lambda text, *a, **k: toasts.append(text))
+    window._on_reset_credit_expiring(received[0])
+    assert toasts and "重置额度" in toasts[0] and "工作号" in toasts[0]
+
+    controller.update_settings(reset_reminder_enabled=False)
+    controller.state.accounts = AccountList.from_dict(doc, now)
+    controller._reset_reminder_sent.clear()
+    controller._check_reset_credit_reminders(controller.state.accounts)
+    assert len(received) == 1
+    controller.update_settings(reset_reminder_enabled=True)
+
+
+def test_accounts_filter_sort_and_active_refresh(app_env, qapp, monkeypatch):
+    controller, window, *_ = app_env
+    window._navigate("accounts")
+    qapp.processEvents()
+    page = window.pages["accounts"]
+    assert len(page.rows_holder.findChildren(AccountListRow)) == 3
+
+    page.filter_edit.setText("work")
+    qapp.processEvents()
+    rows = page.rows_holder.findChildren(AccountListRow)
+    assert len(rows) == 1
+    assert rows[0].name_label.full_text() == "工作号"
+    assert "显示 1 / 共 3 个" in page.count_label.text()
+
+    page.filter_edit.setText("不存在的账号")
+    qapp.processEvents()
+    assert len(page.rows_holder.findChildren(AccountListRow)) == 0
+    assert page.no_match_holder.isHidden() is False
+    assert "显示 0 / 共 3 个" in page.count_label.text()
+
+    page.filter_edit.setText("")
+    qapp.processEvents()
+    assert len(page.rows_holder.findChildren(AccountListRow)) == 3
+
+    page.sort_combo.setCurrentIndex(page.sort_combo.findData("primary"))
+    qapp.processEvents()
+    rows = page.rows_holder.findChildren(AccountListRow)
+    assert [row.account.account_key for row in rows] == [
+        "user-2::acct-2",
+        "user-1::acct-1",
+        "user-3::acct-3",
+    ]
+
+    # 总览页筛选与排序
+    window._navigate("overview")
+    qapp.processEvents()
+    overview = window.pages["overview"]
+    overview.filter_edit.setText("备用")
+    qapp.processEvents()
+    assert len(overview._cards) == 1
+    assert overview._cards[0].account.account_key == "user-3::acct-3"
+    assert "显示 1 / 共 3 个" in overview.count_label.text()
+    overview.filter_edit.setText("")
+    qapp.processEvents()
+    assert len(overview._cards) == 3
+
+    # 仅刷新当前账号：传入 --active
+    calls: list[tuple[str, bool]] = []
+    original = controller.service.list_accounts
+
+    def spy(mode="api", active_only=False):
+        calls.append((mode, active_only))
+        return original(mode, active_only=active_only)
+
+    monkeypatch.setattr(controller.service, "list_accounts", spy)
+    assert overview.refresh_active_btn.isEnabled() is True
+    overview.refresh_active_btn.click()
+    assert _wait_until(qapp, lambda: calls and not controller.state.refreshing)
+    controller.cli_runner.wait_idle(3000)
+    qapp.processEvents()
+    assert calls[-1] == ("api", True)
+
+
+def test_overview_reuses_cards_on_refresh(app_env, qapp):
+    from dataclasses import replace as dc_replace
+
+    controller, window, *_ = app_env
+    overview = window.pages["overview"]
+    original_cards = list(overview._cards)
+    assert len(original_cards) == 3
+
+    # 普通状态广播不会重建卡片控件
+    controller.emit_state()
+    qapp.processEvents()
+    assert [id(card) for card in overview._cards] == [id(card) for card in original_cards]
+
+    # 自动刷新开始/结束的状态变化也复用卡片
+    controller.state.refreshing = True
+    controller.emit_state()
+    qapp.processEvents()
+    assert [id(card) for card in overview._cards] == [id(card) for card in original_cards]
+    controller.state.refreshing = False
+    controller.emit_state()
+    qapp.processEvents()
+    assert [id(card) for card in overview._cards] == [id(card) for card in original_cards]
+
+    # 账号数据变化时原地更新同一张卡片，激活标记同步更新
+    accounts = controller.state.accounts
+    updated = []
+    for account in accounts.accounts:
+        if account.account_key == "user-2::acct-2":
+            account = dc_replace(account, active=True)
+        elif account.account_key == "user-1::acct-1":
+            account = dc_replace(account, active=False)
+        updated.append(account)
+    controller.state.accounts = dc_replace(accounts, accounts=tuple(updated), active_account_key="user-2::acct-2")
+    controller.emit_state()
+    qapp.processEvents()
+    assert [id(card) for card in overview._cards] == [id(card) for card in original_cards]
+    assert overview._cards[0].property("active") == "false"
+    assert overview._cards[1].property("active") == "true"
+
+
+def test_settings_reset_reminder_and_advanced_dialog(app_env, qapp, tmp_path, monkeypatch):
+    controller, window, _theme, store, _codex_home, _fake_cli = app_env
+    window._navigate("settings")
+    qapp.processEvents()
+    page = window.pages["settings"]
+    assert page.reset_reminder_switch.isChecked() is True
+    page.reset_reminder_switch.setChecked(False)
+    qapp.processEvents()
+    assert controller.settings.reset_reminder_enabled is False
+    saved = json.loads(store.path.read_text(encoding="utf-8"))
+    assert saved["reset_reminder_enabled"] is False
+    page.reset_reminder_switch.setChecked(True)
+    qapp.processEvents()
+    assert controller.settings.reset_reminder_enabled is True
+
+    dialog = AdvancedSettingsDialog(controller, window)
+    assert dialog.path_edit.text() == ""
+    assert "当前检测到" in dialog.detected_label.text()
+    redetected: list[bool] = []
+    monkeypatch.setattr(controller, "redetect", lambda: redetected.append(True))
+    errors: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        "app.ui.dialogs.show_error",
+        lambda parent, title, message, detail="": errors.append((title, message)),
+    )
+
+    dialog.path_edit.setText(str(tmp_path / "missing.exe"))
+    dialog._apply_path()
+    assert dialog.applied is False
+    assert redetected == []
+    assert errors and errors[0][0] == "路径无效"
+
+    exe = tmp_path / "codex-auth.exe"
+    exe.write_bytes(b"")
+    dialog.path_edit.setText(str(exe))
+    dialog._apply_path()
+    assert dialog.applied is True
+    assert redetected == [True]
+    assert controller.settings.codex_auth_path == str(exe)
+
+    # 导出诊断
+    target = tmp_path / "diag.zip"
+    monkeypatch.setattr(
+        "app.ui.dialogs.QFileDialog.getSaveFileName",
+        lambda *a, **k: (str(target), ""),
+    )
+    infos: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        "app.ui.dialogs.show_info",
+        lambda parent, title, message, detail="": infos.append((title, message)),
+    )
+    dialog._export_diagnostics()
+    assert target.is_file()
+    assert infos and infos[0][0] == "导出成功"
+
+    # 打开日志目录
+    opened_urls: list[str] = []
+    monkeypatch.setattr(
+        "app.ui.dialogs.QDesktopServices.openUrl",
+        lambda url: opened_urls.append(url.toLocalFile()) or True,
+    )
+    dialog._open_log_dir()
+    assert opened_urls and opened_urls[0].endswith("logs")
+
+
+def test_tray_switch_signals_and_restart(app_env, qapp, monkeypatch):
+    controller, window, *_ = app_env
+    done: list[tuple[str, bool]] = []
+    modal: list = []
+    controller.tray_switch_done.connect(lambda result, auto: done.append((result.account.account_key, auto)))
+    controller.switch_succeeded.connect(modal.append)
+
+    assert controller.switch_to_account("user-2::acct-2", silent=True) is True
+    assert _wait_until(
+        qapp,
+        lambda: len(done) == 1 and not controller.state.refreshing and controller.state.operation is None,
+    )
+    controller.cli_runner.wait_idle(3000)
+    qapp.processEvents()
+    assert done[0] == ("user-2::acct-2", False)
+    assert modal == []
+    assert controller.state.accounts.active_account.account_key == "user-2::acct-2"
+
+    restarted: list[bool] = []
+    monkeypatch.setattr(controller, "restart_client", lambda: restarted.append(True))
+    assert controller.switch_to_account("user-3::acct-3", auto_restart=True, silent=True) is True
+    assert _wait_until(
+        qapp,
+        lambda: len(done) == 2 and controller.state.operation is None and not controller.state.refreshing,
+    )
+    controller.cli_runner.wait_idle(3000)
+    qapp.processEvents()
+    assert done[1] == ("user-3::acct-3", True)
+    assert restarted == [True]
+    assert modal == []
+    assert controller.state.accounts.active_account.account_key == "user-3::acct-3"
+
+
+def test_tray_menus_quick_switch_and_restart(app_env, qapp, monkeypatch):
+    controller, window, *_ = app_env
+    monkeypatch.setattr("app.ui.tray.QSystemTrayIcon.isSystemTrayAvailable", staticmethod(lambda: True))
+    from app.ui.tray import TrayController
+
+    tray = TrayController(controller, window)
+    assert tray.available is True
+    tray._populate_switch_menu()
+    actions = tray._switch_menu.actions()
+    assert len(actions) == 3
+    active_action = next(a for a in actions if "工作号" in a.text())
+    assert "（当前）" in active_action.text()
+    assert active_action.isEnabled() is False
+
+    tray._populate_switch_restart_menu()
+    restart_actions = tray._switch_restart_menu.actions()
+    assert len(restart_actions) == 2
+    assert all("并重启" in a.text() for a in restart_actions)
+
+    calls: list[tuple[str, dict]] = []
+    monkeypatch.setattr(
+        controller,
+        "switch_to_account",
+        lambda key, **kwargs: calls.append((key, kwargs)) or True,
+    )
+    restart_actions[0].trigger()
+    assert calls[0][1].get("auto_restart") is True
+    assert calls[0][1].get("silent") is True
+    inactive = next(a for a in actions if a.isEnabled())
+    inactive.trigger()
+    assert calls[-1][1] == {"silent": True}
+    tray.hide()

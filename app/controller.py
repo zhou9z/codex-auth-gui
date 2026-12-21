@@ -27,6 +27,7 @@ from .core.models import (
     RemoveResult,
     ResetResult,
     SwitchResult,
+    detect_expiring_reset_credits,
     detect_quota_recovery,
 )
 from .core import privacy
@@ -158,6 +159,8 @@ class AppController(QObject):
     operation_failed = Signal(str, str, str)  # title, message, detail
     client_action_done = Signal(str, bool, str)  # action, ok, message
     quota_recovered = Signal(object)         # QuotaRecovery
+    reset_credit_expiring = Signal(object)   # ResetCreditReminder
+    tray_switch_done = Signal(object, bool)  # SwitchResult, auto_restart
     toast_requested = Signal(str, str)       # message, level
 
     def __init__(
@@ -191,6 +194,7 @@ class AppController(QObject):
         self._exclusive_count = 0
         self._previous_accounts: AccountList | None = None
         self._refresh_callback: Callable[[bool], None] | None = None
+        self._reset_reminder_sent: set[str] = set()
 
         self._refresh_timer = QTimer(self)
         self._refresh_timer.setSingleShot(False)
@@ -212,6 +216,7 @@ class AppController(QObject):
 
     def update_settings(self, **changes) -> AppSettings:
         was_price_enabled = self.settings.daily_price_enabled
+        was_reset_reminder = self.settings.reset_reminder_enabled
         self.settings = replace(self.settings, **changes).normalized()
         try:
             self.settings_store.save(self.settings)
@@ -222,6 +227,8 @@ class AppController(QObject):
         self._configure_price_timer()
         if self.settings.daily_price_enabled and not was_price_enabled:
             self.refresh_daily_price_async()
+        if self.settings.reset_reminder_enabled and not was_reset_reminder:
+            self._check_reset_credit_reminders(self.state.accounts)
         self.emit_state()
         return self.settings
 
@@ -361,6 +368,7 @@ class AppController(QObject):
         self,
         manual: bool = False,
         on_complete: Callable[[bool], None] | None = None,
+        active_only: bool = False,
     ) -> None:
         if self.service is None:
             if manual:
@@ -375,7 +383,10 @@ class AppController(QObject):
                 on_complete(False)
             return
         self.state.refreshing = True
-        self.state.operation = "正在刷新数据…" if manual else None
+        if manual:
+            self.state.operation = "正在刷新当前账号…" if active_only else "正在刷新数据…"
+        else:
+            self.state.operation = None
         self._refresh_callback = on_complete
         self.emit_state()
 
@@ -383,7 +394,7 @@ class AppController(QObject):
         service = self.service
 
         def task():
-            outcome = service.list_accounts(mode)
+            outcome = service.list_accounts(mode, active_only=active_only)
             login = service.login_status()
             return outcome, login
 
@@ -427,6 +438,7 @@ class AppController(QObject):
             now = time.time()
             for item in detect_quota_recovery(previous, accounts, now):
                 self.quota_recovered.emit(item)
+        self._check_reset_credit_reminders(accounts)
         callback = self._refresh_callback
         self._refresh_callback = None
         if callback is not None:
@@ -448,6 +460,25 @@ class AppController(QObject):
         self._refresh_callback = None
         if callback is not None:
             callback(False)
+
+    def _check_reset_credit_reminders(self, accounts: AccountList | None) -> None:
+        """对即将到期的重置额度发出一次提醒，同一张卡本次会话内只提醒一次。"""
+        if accounts is None:
+            return
+        active_keys = {
+            f"{account.account_key}|{card.id or int(card.expires_timestamp)}"
+            for account in accounts.accounts
+            for card in account.usage.available_reset_cards
+            if card.expires_timestamp is not None
+        }
+        self._reset_reminder_sent &= active_keys
+        if not self.settings.reset_reminder_enabled:
+            return
+        for reminder in detect_expiring_reset_credits(accounts, time.time()):
+            if reminder.dedupe_key in self._reset_reminder_sent:
+                continue
+            self._reset_reminder_sent.add(reminder.dedupe_key)
+            self.reset_credit_expiring.emit(reminder)
 
     # -- 通用操作封装 -----------------------------------------------------
 
@@ -498,7 +529,13 @@ class AppController(QObject):
 
     # -- 切换账号 ---------------------------------------------------------
 
-    def switch_to_account(self, account_key: str) -> bool:
+    def switch_to_account(
+        self,
+        account_key: str,
+        *,
+        auto_restart: bool = False,
+        silent: bool = False,
+    ) -> bool:
         if not self._begin_operation("正在切换账号…"):
             return False
         service = self.service
@@ -507,8 +544,15 @@ class AppController(QObject):
         def on_success(result: SwitchResult) -> None:
             self._apply_active_account(result.account)
             self._finish_operation()
-            self.switch_succeeded.emit(result)
-            self.refresh_async(manual=False)
+            if auto_restart:
+                self.tray_switch_done.emit(result, True)
+                self.restart_client()
+            elif silent:
+                self.tray_switch_done.emit(result, False)
+                self.refresh_async(manual=False)
+            else:
+                self.switch_succeeded.emit(result)
+                self.refresh_async(manual=False)
 
         def on_error(exc: BaseException) -> None:
             self._finish_operation()

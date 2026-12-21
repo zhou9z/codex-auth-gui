@@ -12,7 +12,9 @@ from app.core.models import (
     UsageInfo,
     UsageRefresh,
     UsageWindow,
+    detect_expiring_reset_credits,
     detect_quota_recovery,
+    filter_accounts,
     format_countdown,
     format_duration,
     format_percent,
@@ -25,6 +27,7 @@ from app.core.models import (
     parse_iso_timestamp,
     parse_login_status,
     quota_level,
+    sort_accounts,
     window_title,
 )
 from tests.conftest import make_account_doc
@@ -245,3 +248,69 @@ def test_detect_quota_recovery():
     assert recovered[0].current_remaining == 95.0
     assert detect_quota_recovery(prev, prev, now) == []
     assert detect_quota_recovery(None, curr, now) == []
+
+
+def test_detect_expiring_reset_credits():
+    now = 1_800_000_000.0
+    usage = {
+        "source": "api",
+        "updated_at": int(now),
+        "reset_credits": 3,
+        "reset_credit": [
+            {"id": "soon", "status": "available", "expires_at": "2027-01-15T10:00:00Z"},
+            {"id": "later", "status": "available", "expires_at": "2027-01-15T16:00:00Z"},
+            {"id": "far", "status": "available", "expires_at": "2027-01-17T08:00:00Z"},
+            {"id": "spent", "status": "redeemed", "expires_at": "2027-01-15T09:00:00Z"},
+        ],
+    }
+    listing = AccountList.from_dict(
+        {
+            "schema_version": 1,
+            "active_account_key": "k1",
+            "accounts": [
+                make_account_doc("k1", "a@example.com", "工作号", "plus", True, usage=usage),
+                make_account_doc("k2", "b@example.com", "个人号", "plus", False),
+            ],
+        },
+        now,
+    )
+    reminders = detect_expiring_reset_credits(listing, now, within_hours=24.0)
+    assert len(reminders) == 1
+    reminder = reminders[0]
+    assert reminder.account_key == "k1"
+    assert reminder.account_label == "工作号"
+    assert reminder.card_id == "soon"
+    assert reminder.card_count == 2
+    assert reminder.remaining_seconds == 7200.0
+    assert reminder.dedupe_key == "k1|soon"
+    assert detect_expiring_reset_credits(listing, now, within_hours=1.0) == []
+    assert detect_expiring_reset_credits(None, now) == []
+
+
+def test_filter_and_sort_accounts():
+    docs = [
+        make_account_doc(
+            "k1", "work@example.com", "工作号", "plus", True,
+            usage={"source": "api", "primary": {"used_percent": 25, "window_minutes": 300}, "reset_credits": 1},
+        ),
+        make_account_doc(
+            "k2", "personal@example.com", None, "pro", False,
+            usage={"source": "api", "primary": {"used_percent": 10, "window_minutes": 300}, "reset_credits": 3},
+        ),
+        make_account_doc(
+            "k3", "backup@example.com", "备用", "business", False,
+            usage={"source": "none", "primary": None, "secondary": None, "reset_credits": None},
+        ),
+    ]
+    listing = AccountList.from_dict({"schema_version": 1, "accounts": docs}, 1.0)
+    accounts = list(listing.accounts)
+    assert [a.account_key for a in filter_accounts(accounts, "")] == ["k1", "k2", "k3"]
+    assert [a.account_key for a in filter_accounts(accounts, "WORK@")] == ["k1"]
+    assert [a.account_key for a in filter_accounts(accounts, "Pro")] == ["k2"]
+    assert [a.account_key for a in filter_accounts(accounts, "备用")] == ["k3"]
+    assert filter_accounts(accounts, "不存在") == []
+
+    assert [a.account_key for a in sort_accounts(accounts, "default")] == ["k1", "k2", "k3"]
+    assert [a.account_key for a in sort_accounts(accounts, "primary")] == ["k2", "k1", "k3"]
+    assert [a.account_key for a in sort_accounts(accounts, "reset")] == ["k2", "k1", "k3"]
+    assert [a.account_key for a in sort_accounts(accounts, "secondary")] == ["k1", "k2", "k3"]

@@ -56,6 +56,7 @@ class AppSettings:
     minimize_to_tray: bool = True
     autostart: bool = False
     notifications_enabled: bool = False
+    reset_reminder_enabled: bool = True
     backup_dir: str = ""
     codex_auth_path: str = ""
 
@@ -83,6 +84,7 @@ class AppSettings:
             minimize_to_tray=bool(self.minimize_to_tray),
             autostart=bool(self.autostart),
             notifications_enabled=bool(self.notifications_enabled),
+            reset_reminder_enabled=bool(self.reset_reminder_enabled),
             backup_dir=str(self.backup_dir or "").strip(),
             codex_auth_path=str(self.codex_auth_path or "").strip(),
         )

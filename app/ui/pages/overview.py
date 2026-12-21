@@ -8,10 +8,12 @@ from typing import Callable
 from PySide6.QtCore import Qt, QTimer, QUrl
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
+    QComboBox,
     QDialog,
     QFrame,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
     QScrollArea,
     QVBoxLayout,
     QWidget,
@@ -21,8 +23,10 @@ from ...controller import AppController, AppState
 from ...core.priceai import DailyAccountPrice, PRICEAI_PRODUCT_URL, format_price
 from ...core.privacy import mask_text
 from ...core.models import (
+    ACCOUNT_SORT_OPTIONS,
     Account,
     UsageWindow,
+    filter_accounts,
     format_countdown,
     format_local,
     format_percent,
@@ -32,6 +36,7 @@ from ...core.models import (
     format_reset_credit_expiry,
     format_source,
     quota_level,
+    sort_accounts,
     window_title,
 )
 from .. import icons
@@ -163,7 +168,7 @@ def _status_chip(dot_tone: str, text: str, color: str | None = None) -> QWidget:
 
 
 class AccountQuotaCard(Card):
-    """单个账号的额度卡片。"""
+    """单个账号的额度卡片；自动刷新时优先原地更新，避免整页重建。"""
 
     def __init__(self, account: Account, controller: AppController, parent: QWidget | None = None):
         super().__init__(parent, active=account.active, padding=16, spacing=10)
@@ -172,6 +177,39 @@ class AccountQuotaCard(Card):
         self.setMinimumWidth(336)
         self.setMaximumWidth(336)
         self._updaters: list[Callable[[float], None]] = []
+        self._sync_snapshot: tuple | None = None
+        self._build_ui()
+        self._remember_snapshot()
+
+    def _snapshot(self, account: Account, controller: AppController) -> tuple:
+        state = controller.state
+        return (
+            account,
+            bool(state.operation),
+            bool(state.refreshing),
+            bool(state.cli_ready),
+            bool(state.privacy_masked),
+        )
+
+    def _remember_snapshot(self) -> None:
+        self._sync_snapshot = self._snapshot(self.account, self.controller)
+
+    def sync_account(self, account: Account, controller: AppController) -> None:
+        """账号或按钮可用状态变化时更新卡片内容；无变化则跳过。"""
+        self.controller = controller
+        snapshot = self._snapshot(account, controller)
+        if snapshot == self._sync_snapshot:
+            return
+        self.account = account
+        self.set_active(account.active)
+        clear_layout(self.vbox)
+        self._updaters.clear()
+        self._build_ui()
+        self._remember_snapshot()
+
+    def _build_ui(self) -> None:
+        account = self.account
+        controller = self.controller
         now = time.time()
 
         title, subtitle = display_parts(account)
@@ -361,14 +399,24 @@ class OverviewPage(BasePage):
     def __init__(self, controller: AppController, main_window, parent: QWidget | None = None):
         super().__init__(controller, main_window, parent)
         self._cards: list[AccountQuotaCard] = []
+        self._filter_query = ""
+        self._sort_key = "default"
+        self._hero_signature: tuple | None = None
+        self._banner_signature: tuple | None = None
 
+        self.refresh_active_btn = make_button(
+            "仅刷新当前",
+            icon_name="refresh",
+            tooltip="只刷新当前账号的用量数据（codex-auth list --active），其他账号沿用上次数据",
+            on_click=self._manual_refresh_active,
+        )
         self.refresh_btn = make_button("刷新数据", icon_name="refresh", variant="primary", on_click=self._manual_refresh)
         self.prev_btn = make_button("切回上一个账号", icon_name="undo", on_click=self._switch_previous)
         self.root_layout.addWidget(
             self.build_header(
                 "总览",
                 "当前账号、运行状态与各账号剩余额度",
-                [self.prev_btn, self.refresh_btn],
+                [self.prev_btn, self.refresh_active_btn, self.refresh_btn],
             )
         )
 
@@ -402,6 +450,20 @@ class OverviewPage(BasePage):
         self.count_label = make_label("", "muted")
         section_row.addWidget(self.count_label)
         section_row.addStretch(1)
+        self.filter_edit = QLineEdit()
+        self.filter_edit.setPlaceholderText("筛选账号")
+        self.filter_edit.setClearButtonEnabled(True)
+        self.filter_edit.setFixedWidth(140)
+        self.filter_edit.setToolTip("按昵称、账号名、邮箱或订阅类型筛选账号卡片")
+        self.filter_edit.textChanged.connect(self._on_filter_changed)
+        section_row.addWidget(self.filter_edit)
+        self.sort_combo = QComboBox()
+        for key, label in ACCOUNT_SORT_OPTIONS:
+            self.sort_combo.addItem(label, key)
+        self.sort_combo.setFixedWidth(160)
+        self.sort_combo.setToolTip("按剩余额度或可用重置数量排序")
+        self.sort_combo.currentIndexChanged.connect(self._on_sort_changed)
+        section_row.addWidget(self.sort_combo)
         self.auto_label = make_label("", "muted")
         section_row.addWidget(self.auto_label)
         self.content_layout.addWidget(self.section_holder)
@@ -409,6 +471,10 @@ class OverviewPage(BasePage):
         self.cards_holder = QWidget()
         self.flow = FlowLayout(self.cards_holder, 14, 14)
         self.content_layout.addWidget(self.cards_holder)
+        self.no_match_label = make_label("没有匹配的账号，请调整筛选关键词。", "muted")
+        self.no_match_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.no_match_label.setVisible(False)
+        self.content_layout.addWidget(self.no_match_label)
         self.content_layout.addStretch(1)
 
         self.scroll.setWidget(self.content)
@@ -459,6 +525,17 @@ class OverviewPage(BasePage):
             self.controller.refresh_daily_price_async()
         self.controller.refresh_async(manual=True)
 
+    def _manual_refresh_active(self) -> None:
+        self.controller.refresh_async(manual=True, active_only=True)
+
+    def _on_filter_changed(self, text: str) -> None:
+        self._filter_query = text
+        self.refresh_ui()
+
+    def _on_sort_changed(self) -> None:
+        self._sort_key = self.sort_combo.currentData() or "default"
+        self.refresh_ui()
+
     def _switch_previous(self) -> None:
         self.controller.switch_previous_account()
 
@@ -482,26 +559,21 @@ class OverviewPage(BasePage):
     def refresh_ui(self) -> None:
         state = self.controller.state
         has_accounts = bool(state.accounts and state.accounts.accounts)
-        self.refresh_btn.setEnabled(state.cli_ready and not state.refreshing and not state.operation)
+        has_active = bool(state.accounts and state.accounts.active_account is not None)
+        busy = state.refreshing or bool(state.operation)
+        self.refresh_btn.setEnabled(state.cli_ready and not busy)
         self.refresh_btn.setText("刷新中…" if state.refreshing else "刷新数据")
-        self.prev_btn.setEnabled(
-            state.cli_ready and has_accounts and not state.refreshing and not state.operation
-        )
+        self.refresh_active_btn.setEnabled(state.cli_ready and has_active and not busy)
+        self.prev_btn.setEnabled(state.cli_ready and has_accounts and not busy)
 
         price_enabled = bool(self.controller.settings.daily_price_enabled)
         self.price_holder.setVisible(price_enabled)
         if price_enabled:
             self.price_card.update_state(state.daily_price, state.daily_price_loading)
-        self._rebuild_hero(state)
-        self._rebuild_banners(state)
-        self._rebuild_cards(state)
+        self._sync_hero(state)
+        self._sync_banners(state)
+        self._sync_cards(state)
 
-        self.section_holder.setVisible(has_accounts)
-        self.cards_holder.setVisible(has_accounts)
-        if state.accounts is not None:
-            self.count_label.setText(f"共 {len(state.accounts.accounts)} 个账号")
-        else:
-            self.count_label.setText("")
         settings = self.controller.settings
         if settings.auto_refresh_enabled:
             self.auto_label.setText(f"自动刷新：每 {_format_interval(settings.auto_refresh_interval)}（低频）")
@@ -530,6 +602,50 @@ class OverviewPage(BasePage):
             self.updated_label.setText(f"数据更新于 {format_local(state.last_refresh_at, '%H:%M:%S')}")
         else:
             self.updated_label.setText("数据更新于 未知")
+
+    def _hero_signature_for(self, state: AppState) -> tuple:
+        if state.cli_error is not None:
+            error = state.cli_error
+            return ("error", getattr(error, "code", None), error.user_message(), error.technical_detail())
+        if state.accounts is None:
+            return ("loading" if (state.initializing or state.refreshing) else "no_data",)
+        accounts = state.accounts
+        active = accounts.active_account
+        if active is None and not accounts.accounts:
+            return ("no_accounts",)
+        if active is None:
+            return ("no_active",)
+        return (
+            "active",
+            active.account_key,
+            display_parts(active),
+            active.plan_label,
+            state.login_status.logged_in,
+            state.login_status.label,
+            state.client_running,
+            active.usage.source,
+            state.last_refresh_at,
+            state.operation,
+            state.initializing,
+            state.privacy_masked,
+        )
+
+    def _sync_hero(self, state: AppState) -> None:
+        signature = self._hero_signature_for(state)
+        if signature == self._hero_signature:
+            return
+        self._hero_signature = signature
+        self._rebuild_hero(state)
+
+    def _banner_signature_for(self, state: AppState) -> tuple:
+        return (state.last_refresh_error, state.refresh_warning, state.accounts is not None)
+
+    def _sync_banners(self, state: AppState) -> None:
+        signature = self._banner_signature_for(state)
+        if signature == self._banner_signature:
+            return
+        self._banner_signature = signature
+        self._rebuild_banners(state)
 
     def _rebuild_hero(self, state: AppState) -> None:
         clear_layout(self.hero_layout)
@@ -689,7 +805,7 @@ class OverviewPage(BasePage):
                 )
             )
 
-    def _rebuild_cards(self, state: AppState) -> None:
+    def _clear_cards(self) -> None:
         while self.flow.count():
             item = self.flow.takeAt(0)
             widget = item.widget()
@@ -697,9 +813,50 @@ class OverviewPage(BasePage):
                 widget.setParent(None)
                 widget.deleteLater()
         self._cards.clear()
-        if state.accounts is None or not state.accounts.accounts:
+        self.flow.invalidate()
+
+    def _sync_cards(self, state: AppState) -> None:
+        all_accounts = list(state.accounts.accounts) if state.accounts is not None else []
+        has_accounts = bool(all_accounts)
+        visible = sort_accounts(filter_accounts(all_accounts, self._filter_query), self._sort_key)
+        filtering = bool(self._filter_query.strip())
+        if state.accounts is not None:
+            if filtering:
+                self.count_label.setText(f"显示 {len(visible)} / 共 {len(all_accounts)} 个账号")
+            else:
+                self.count_label.setText(f"共 {len(all_accounts)} 个账号")
+        else:
+            self.count_label.setText("")
+        self.section_holder.setVisible(has_accounts)
+        self.cards_holder.setVisible(has_accounts and bool(visible))
+        self.no_match_label.setVisible(has_accounts and not visible)
+        if not has_accounts or not visible:
+            self._clear_cards()
             return
-        for account in state.accounts.accounts:
-            card = AccountQuotaCard(account, self.controller, self.cards_holder)
+        existing = {card.account.account_key: card for card in self._cards}
+        desired_keys = [account.account_key for account in visible]
+        current_keys = [card.account.account_key for card in self._cards]
+        if current_keys == desired_keys:
+            for card, account in zip(self._cards, visible):
+                card.sync_account(account, self.controller)
+            return
+        # 复用已有卡片控件，只调整顺序并增删差异项，保留滚动位置与控件状态
+        while self.flow.count():
+            self.flow.takeAt(0)
+        desired_set = set(desired_keys)
+        new_cards: list[AccountQuotaCard] = []
+        for account in visible:
+            card = existing.get(account.account_key)
+            if card is None:
+                card = AccountQuotaCard(account, self.controller, self.cards_holder)
+            else:
+                card.sync_account(account, self.controller)
             self.flow.addWidget(card)
-            self._cards.append(card)
+            new_cards.append(card)
+        for key, card in existing.items():
+            if key not in desired_set:
+                card.setParent(None)
+                card.deleteLater()
+        self._cards = new_cards
+        self.flow.invalidate()
+        self.cards_holder.updateGeometry()

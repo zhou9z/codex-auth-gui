@@ -641,3 +641,109 @@ def detect_quota_recovery(
                     )
                 )
     return recovered
+
+
+# ---------------------------------------------------------------------------
+# 重置额度临期提醒（用于系统托盘通知）
+# ---------------------------------------------------------------------------
+
+DEFAULT_RESET_REMINDER_HOURS = 24.0
+
+
+@dataclass(frozen=True)
+class ResetCreditReminder:
+    account_key: str
+    account_label: str
+    card_id: str | None
+    expires_at: float
+    remaining_seconds: float
+    card_count: int = 1
+
+    @property
+    def dedupe_key(self) -> str:
+        return f"{self.account_key}|{self.card_id or int(self.expires_at)}"
+
+
+def detect_expiring_reset_credits(
+    accounts: AccountList | None,
+    now: float,
+    within_hours: float = DEFAULT_RESET_REMINDER_HOURS,
+) -> list[ResetCreditReminder]:
+    """找出将在指定小时数内到期的可用重置额度，每个账号返回最早到期的一张。"""
+    if accounts is None:
+        return []
+    deadline = now + max(0.0, float(within_hours)) * 3600.0
+    reminders: list[ResetCreditReminder] = []
+    for account in accounts.accounts:
+        expiring: list[tuple[float, ResetCreditCard]] = []
+        for card in account.usage.available_reset_cards:
+            ts = card.expires_timestamp
+            if ts is not None and now < ts <= deadline:
+                expiring.append((ts, card))
+        if not expiring:
+            continue
+        expiring.sort(key=lambda pair: pair[0])
+        ts, card = expiring[0]
+        reminders.append(
+            ResetCreditReminder(
+                account_key=account.account_key,
+                account_label=account.display_name,
+                card_id=card.id,
+                expires_at=ts,
+                remaining_seconds=ts - now,
+                card_count=len(expiring),
+            )
+        )
+    return reminders
+
+
+# ---------------------------------------------------------------------------
+# 多账号筛选与排序
+# ---------------------------------------------------------------------------
+
+ACCOUNT_SORT_OPTIONS: tuple[tuple[str, str], ...] = (
+    ("default", "默认顺序"),
+    ("primary", "5 小时剩余从高到低"),
+    ("secondary", "每周剩余从高到低"),
+    ("reset", "可用重置从多到少"),
+)
+
+
+def filter_accounts(accounts: list[Account], query: str) -> list[Account]:
+    """按昵称、账号名、邮箱或订阅类型筛选账号。"""
+    keyword = (query or "").strip().lower()
+    if not keyword:
+        return list(accounts)
+
+    def haystack(account: Account) -> str:
+        parts = (account.alias, account.account_name, account.email, account.plan_label, account.plan)
+        return " ".join(part for part in parts if part).lower()
+
+    return [account for account in accounts if keyword in haystack(account)]
+
+
+def sort_accounts(accounts: list[Account], sort_key: str = "default") -> list[Account]:
+    """按剩余额度或可用重置数量排序；缺失数据排在最后，保持稳定顺序。"""
+    items = list(accounts)
+    if sort_key == "primary":
+        items.sort(
+            key=lambda a: a.usage.primary.remaining_percent
+            if a.usage.primary is not None and a.usage.primary.remaining_percent is not None
+            else -1.0,
+            reverse=True,
+        )
+    elif sort_key == "secondary":
+        items.sort(
+            key=lambda a: a.usage.secondary.remaining_percent
+            if a.usage.secondary is not None and a.usage.secondary.remaining_percent is not None
+            else -1.0,
+            reverse=True,
+        )
+    elif sort_key == "reset":
+        items.sort(
+            key=lambda a: a.usage.available_reset_count
+            if a.usage.available_reset_count is not None
+            else -1,
+            reverse=True,
+        )
+    return items

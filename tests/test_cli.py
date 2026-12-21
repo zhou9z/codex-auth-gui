@@ -43,6 +43,22 @@ def test_list_accounts_local_mode(fake_cli):
     assert exc_info.value.code == "curl_unavailable"
 
 
+def test_list_accounts_active_only_adds_active_flag(fake_cli, monkeypatch):
+    captured: list[list[str]] = []
+    original = fake_cli.client.run_json
+
+    def spy(args, *a, **kwargs):
+        captured.append(list(args))
+        return original(args, *a, **kwargs)
+
+    monkeypatch.setattr(fake_cli.client, "run_json", spy)
+    listing, _ = fake_cli.client.list_accounts(mode="api", active_only=True)
+    assert captured == [["list", "--json", "--active"]]
+    assert len(listing.accounts) == 3
+    fake_cli.client.list_accounts(mode="local", active_only=True)
+    assert captured[-1] == ["list", "--json", "--active", "--skip-api"]
+
+
 def test_schema_version_mismatch(fake_cli):
     fake_cli.update_behavior(schema_version=2)
     with pytest.raises(VersionIncompatibleError) as exc_info:

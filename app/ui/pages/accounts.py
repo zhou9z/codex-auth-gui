@@ -6,9 +6,11 @@ import time
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
+    QComboBox,
     QDialog,
     QFrame,
     QHBoxLayout,
+    QLineEdit,
     QScrollArea,
     QVBoxLayout,
     QWidget,
@@ -16,13 +18,16 @@ from PySide6.QtWidgets import (
 
 from ...controller import AppController
 from ...core.models import (
+    ACCOUNT_SORT_OPTIONS,
     Account,
     UsageInfo,
     UsageWindow,
+    filter_accounts,
     format_percent,
     format_reset_count,
     format_reset_credit_expiry,
     quota_level,
+    sort_accounts,
 )
 from ...core.privacy import mask_text
 from ..dialogs import RemoveConfirmDialog, RenameDialog, ResetCreditConfirmDialog
@@ -195,13 +200,21 @@ class AccountListRow(Card):
 class AccountsPage(BasePage):
     def __init__(self, controller: AppController, main_window, parent: QWidget | None = None):
         super().__init__(controller, main_window, parent)
+        self._filter_query = ""
+        self._sort_key = "default"
+        self.refresh_active_btn = make_button(
+            "仅刷新当前",
+            icon_name="refresh",
+            tooltip="只刷新当前账号的用量数据（codex-auth list --active），其他账号沿用上次数据",
+            on_click=lambda: controller.refresh_async(manual=True, active_only=True),
+        )
         self.refresh_btn = make_button("刷新", icon_name="refresh", on_click=lambda: controller.refresh_async(manual=True))
         self.add_btn = make_button("添加账号", icon_name="plus", variant="primary", on_click=main_window.open_login_dialog)
         self.root_layout.addWidget(
             self.build_header(
                 "账号管理",
                 "管理本机保存的 Codex 账号，支持切换、重命名与移除",
-                [self.refresh_btn, self.add_btn],
+                [self.refresh_active_btn, self.refresh_btn, self.add_btn],
             )
         )
 
@@ -229,6 +242,18 @@ class AccountsPage(BasePage):
         self.count_label = make_label("", "muted")
         section_row.addWidget(self.count_label)
         section_row.addStretch(1)
+        self.filter_edit = QLineEdit()
+        self.filter_edit.setPlaceholderText("筛选账号（昵称 / 邮箱 / 订阅）")
+        self.filter_edit.setClearButtonEnabled(True)
+        self.filter_edit.setFixedWidth(190)
+        self.filter_edit.textChanged.connect(self._on_filter_changed)
+        section_row.addWidget(self.filter_edit)
+        self.sort_combo = QComboBox()
+        for key, label in ACCOUNT_SORT_OPTIONS:
+            self.sort_combo.addItem(label, key)
+        self.sort_combo.setFixedWidth(170)
+        self.sort_combo.currentIndexChanged.connect(self._on_sort_changed)
+        section_row.addWidget(self.sort_combo)
         self.prev_btn = make_button(
             "切回上一个账号", icon_name="undo", size="sm", on_click=controller.switch_previous_account
         )
@@ -260,6 +285,15 @@ class AccountsPage(BasePage):
         self.rows_layout.setSpacing(8)
         self.content_layout.addWidget(self.rows_holder)
 
+        self.no_match_holder = QWidget()
+        no_match_layout = QVBoxLayout(self.no_match_holder)
+        no_match_layout.setContentsMargins(0, 18, 0, 18)
+        self.no_match_label = make_label("没有匹配的账号，请调整筛选关键词。", "muted")
+        self.no_match_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        no_match_layout.addWidget(self.no_match_label)
+        self.no_match_holder.setVisible(False)
+        self.content_layout.addWidget(self.no_match_holder)
+
         self.empty_holder = QWidget()
         empty_layout = QVBoxLayout(self.empty_holder)
         empty_layout.setContentsMargins(0, 0, 0, 0)
@@ -284,8 +318,17 @@ class AccountsPage(BasePage):
     def on_show(self) -> None:
         self.refresh_ui()
 
+    def _on_filter_changed(self, text: str) -> None:
+        self._filter_query = text
+        self.refresh_ui()
+
+    def _on_sort_changed(self) -> None:
+        self._sort_key = self.sort_combo.currentData() or "default"
+        self.refresh_ui()
+
     def refresh_ui(self) -> None:
         state = self.controller.state
+        self.refresh_active_btn.setEnabled(state.cli_ready and not state.operation and not state.refreshing)
         self.refresh_btn.setEnabled(state.cli_ready and not state.operation and not state.refreshing)
         self.add_btn.setEnabled(state.cli_ready and not state.operation)
 
@@ -305,13 +348,20 @@ class AccountsPage(BasePage):
         elif state.refresh_warning:
             self.banner_layout.addWidget(Banner(state.refresh_warning, tone="warning"))
 
-        accounts = list(state.accounts.accounts) if state.accounts is not None else []
-        has_accounts = bool(accounts)
+        all_accounts = list(state.accounts.accounts) if state.accounts is not None else []
+        has_accounts = bool(all_accounts)
+        filtered = filter_accounts(all_accounts, self._filter_query)
+        accounts = sort_accounts(filtered, self._sort_key)
+        filtering = bool(self._filter_query.strip())
         self.section_holder.setVisible(has_accounts)
-        self.column_header.setVisible(has_accounts)
-        self.rows_holder.setVisible(has_accounts)
+        self.column_header.setVisible(has_accounts and bool(accounts))
+        self.rows_holder.setVisible(has_accounts and bool(accounts))
+        self.no_match_holder.setVisible(has_accounts and not accounts)
         self.empty_holder.setVisible(not has_accounts and state.cli_error is None)
-        self.count_label.setText(f"共 {len(accounts)} 个")
+        if filtering:
+            self.count_label.setText(f"显示 {len(accounts)} / 共 {len(all_accounts)} 个")
+        else:
+            self.count_label.setText(f"共 {len(all_accounts)} 个")
         self.prev_btn.setEnabled(has_accounts and not state.operation and not state.refreshing and state.cli_ready)
 
         while self.rows_layout.count():

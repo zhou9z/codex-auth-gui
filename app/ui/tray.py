@@ -1,4 +1,4 @@
-"""Windows 系统托盘：当前账号、额度快捷查看、打开客户端、打开主界面、退出。"""
+"""Windows 系统托盘：当前账号、额度快捷查看、快速切换账号、切换并重启客户端、打开客户端、退出。"""
 
 from __future__ import annotations
 
@@ -39,8 +39,11 @@ class TrayController(QObject):
         self.available = QSystemTrayIcon.isSystemTrayAvailable()
         self.tray: QSystemTrayIcon | None = None
         self._quota_menu: QMenu | None = None
+        self._switch_menu: QMenu | None = None
+        self._switch_restart_menu: QMenu | None = None
         self._account_action: QAction | None = None
         self._launch_action: QAction | None = None
+        self._pending_restart_label: str | None = None
         if not self.available:
             return
 
@@ -53,6 +56,12 @@ class TrayController(QObject):
 
         self._quota_menu = menu.addMenu("查看额度")
         self._quota_menu.aboutToShow.connect(self._populate_quota_menu)
+
+        self._switch_menu = menu.addMenu("快速切换账号")
+        self._switch_menu.aboutToShow.connect(self._populate_switch_menu)
+
+        self._switch_restart_menu = menu.addMenu("切换并重启客户端")
+        self._switch_restart_menu.aboutToShow.connect(self._populate_switch_restart_menu)
 
         menu.addSeparator()
         open_action = QAction("打开主界面", menu)
@@ -67,6 +76,10 @@ class TrayController(QObject):
         refresh_action.triggered.connect(self._refresh_all)
         menu.addAction(refresh_action)
 
+        refresh_active_action = QAction("仅刷新当前账号", menu)
+        refresh_active_action.triggered.connect(self._refresh_active)
+        menu.addAction(refresh_active_action)
+
         menu.addSeparator()
         quit_action = QAction("退出", menu)
         quit_action.triggered.connect(self.window.quit_application)
@@ -76,6 +89,8 @@ class TrayController(QObject):
         self.tray.activated.connect(self._on_activated)
 
         self.controller.state_changed.connect(self.refresh_state)
+        self.controller.tray_switch_done.connect(self._on_tray_switch_done)
+        self.controller.client_action_done.connect(self._on_client_action_done)
         self._populate_quota_menu()
         self.refresh_state()
 
@@ -97,6 +112,77 @@ class TrayController(QObject):
     def _refresh_all(self) -> None:
         self.controller.refresh_daily_price_async()
         self.controller.refresh_async(manual=True)
+
+    def _refresh_active(self) -> None:
+        self.controller.refresh_async(manual=True, active_only=True)
+
+    def _quick_switch(self, account_key: str) -> None:
+        if not self.controller.switch_to_account(account_key, silent=True):
+            self.notify("无法切换账号", "当前有操作正在进行，请稍候再试。")
+
+    def _quick_switch_restart(self, account_key: str) -> None:
+        if not self.controller.switch_to_account(account_key, auto_restart=True, silent=True):
+            self.notify("无法切换账号", "当前有操作正在进行，请稍候再试。")
+
+    def _populate_switch_menu(self) -> None:
+        if self._switch_menu is None:
+            return
+        self._switch_menu.clear()
+        state = self.controller.state
+        accounts = state.accounts.accounts if state.accounts is not None else []
+        if not accounts:
+            action = self._switch_menu.addAction("暂无账号数据")
+            action.setEnabled(False)
+            return
+        busy = bool(state.operation) or state.refreshing or not state.cli_ready
+        for account in accounts:
+            name = mask_text(account.display_name) or account.display_name
+            text = f"● {name}（当前）" if account.active else f"○ {name}"
+            action = self._switch_menu.addAction(text)
+            action.setCheckable(True)
+            action.setChecked(account.active)
+            action.setEnabled(not account.active and not busy)
+            action.triggered.connect(
+                lambda checked=False, key=account.account_key: self._quick_switch(key)
+            )
+
+    def _populate_switch_restart_menu(self) -> None:
+        if self._switch_restart_menu is None:
+            return
+        self._switch_restart_menu.clear()
+        state = self.controller.state
+        accounts = state.accounts.accounts if state.accounts is not None else []
+        candidates = [account for account in accounts if not account.active]
+        if not candidates:
+            action = self._switch_restart_menu.addAction("没有其他可切换账号")
+            action.setEnabled(False)
+            return
+        busy = bool(state.operation) or state.refreshing or not state.cli_ready
+        for account in candidates:
+            name = mask_text(account.display_name) or account.display_name
+            action = self._switch_restart_menu.addAction(f"切换到 {name} 并重启")
+            action.setEnabled(not busy)
+            action.triggered.connect(
+                lambda checked=False, key=account.account_key: self._quick_switch_restart(key)
+            )
+
+    def _on_tray_switch_done(self, result, auto_restart: bool) -> None:
+        account = result.account
+        name = mask_text(account.display_name) or account.display_name
+        if auto_restart:
+            self._pending_restart_label = name
+            self.notify("正在切换账号", f"已切换到 {name}，正在重启 Codex 客户端…")
+            return
+        suffix = "，重启 Codex 客户端后生效" if self.controller.state.client_running else ""
+        self.notify("账号已切换", f"已切换到 {name}{suffix}。")
+
+    def _on_client_action_done(self, action: str, ok: bool, message: str) -> None:
+        if action != "restart" or self._pending_restart_label is None:
+            return
+        name = self._pending_restart_label
+        self._pending_restart_label = None
+        if ok:
+            self.notify("切换并重启完成", f"已切换到 {name}，Codex 客户端已重启。")
 
     def refresh_state(self) -> None:
         if self.tray is None:

@@ -81,6 +81,7 @@ ICON_BODIES: dict[str, str] = {
     "lock": '<rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>',
     "terminal": '<polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/>',
     "chevron_right": '<polyline points="9 18 15 12 9 6"/>',
+    "chevron_down": '<polyline points="6 9 12 15 18 9"/>',
     "restore": '<path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><polyline points="3 3 3 8 8 8"/>',
     "tag": (
         '<path d="M20.59 13.41 12 22 2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82Z"/>'

@@ -16,23 +16,28 @@ from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
     QDialog,
+    QFileDialog,
     QFrame,
     QHBoxLayout,
     QHeaderView,
     QLabel,
     QLineEdit,
+    QMenu,
     QMessageBox,
     QPlainTextEdit,
     QPushButton,
     QTableWidget,
     QTableWidgetItem,
+    QToolButton,
     QVBoxLayout,
     QWidget,
 )
 
 from .. import APP_NAME
 from ..core.backup import RestorePreview, format_size
+from ..core.browser import BrowserInfo, detect_browsers, launch_browser
 from ..core.cli import CliClient, decode_output, process_command, strip_ansi
+from ..core.diagnostics import export_diagnostics
 from ..core.models import (
     Account,
     SwitchResult,
@@ -400,6 +405,9 @@ class LoginDialog(QDialog):
         self._cancelled = False
         self._login_url: str | None = None
         self._output_buffer = ""
+        self._custom_browser: BrowserInfo | None = None
+        self._login_browser: BrowserInfo | None = None
+        self._browser_opened = False
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(22, 20, 22, 18)
@@ -434,12 +442,18 @@ class LoginDialog(QDialog):
         self.progress.set_percent(None)
         self.status_card.vbox.addLayout(status_row)
         self.status_card.vbox.addWidget(self.progress)
-        self.hint_label = make_label("点击下方“开始登录”后，请按提示在浏览器中完成 OpenAI 账号登录。", "small", wrap=True)
+        self.hint_label = make_label("点击下方“使用默认浏览器开始登录”后，请按提示在浏览器中完成 OpenAI 账号登录。", "small", wrap=True)
         self.status_card.vbox.addWidget(self.hint_label)
 
         link_row = QHBoxLayout()
         link_row.setSpacing(8)
-        self.open_link_btn = make_button("打开登录页面", icon_name="external", size="sm", on_click=self._open_link)
+        self.open_link_btn = make_button(
+            "打开登录页面",
+            icon_name="external",
+            size="sm",
+            tooltip="使用系统默认浏览器打开登录页面",
+            on_click=self._open_link,
+        )
         self.copy_link_btn = make_button("复制链接/代码", size="sm", on_click=self._copy_link)
         self.open_link_btn.setEnabled(False)
         self.copy_link_btn.setEnabled(False)
@@ -457,12 +471,27 @@ class LoginDialog(QDialog):
         layout.addWidget(self.log_view, 1)
 
         buttons = QHBoxLayout()
+        buttons.setSpacing(6)
         buttons.addStretch(1)
         self.cancel_btn = make_button("取消", variant="ghost", on_click=self.reject)
-        self.start_btn = make_button("开始登录", icon_name="play", variant="primary", on_click=self._start)
+        self.start_btn = make_button(
+            "使用默认浏览器开始登录",
+            icon_name="play",
+            variant="primary",
+            tooltip="使用系统默认浏览器打开登录页面并开始登录",
+            on_click=self._start,
+        )
         self.start_btn.setDefault(True)
+        self.start_menu_btn = QToolButton()
+        self.start_menu_btn.setObjectName("splitArrow")
+        self.start_menu_btn.setFixedSize(30, 34)
+        self.start_menu_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.start_menu_btn.setToolTip("选择其他浏览器开始登录")
+        icons.bind_icon(self.start_menu_btn, "chevron_down", "secondary", 12)
+        self.start_menu_btn.clicked.connect(self._show_browser_menu)
         buttons.addWidget(self.cancel_btn)
         buttons.addWidget(self.start_btn)
+        buttons.addWidget(self.start_menu_btn)
         layout.addLayout(buttons)
 
     # -- 流程控制 ---------------------------------------------------------
@@ -471,6 +500,9 @@ class LoginDialog(QDialog):
         return self.method_combo.currentData() == "device"
 
     def _start(self) -> None:
+        self._start_with_browser(None)
+
+    def _start_with_browser(self, browser: BrowserInfo | None) -> None:
         if self._started:
             return
         cli = self.controller.cli
@@ -483,13 +515,19 @@ class LoginDialog(QDialog):
         self._started = True
         self._output_buffer = ""
         self._login_url = None
+        self._login_browser = browser
+        self._browser_opened = False
         self.log_view.clear()
         self.open_link_btn.setEnabled(False)
         self.copy_link_btn.setEnabled(False)
         self.method_combo.setEnabled(False)
         self.start_btn.setEnabled(False)
+        self.start_menu_btn.setEnabled(False)
         self.start_btn.setText("登录中…")
-        self._set_status("正在启动登录流程…")
+        if browser is None:
+            self._set_status("正在启动登录流程…")
+        else:
+            self._set_status(f"正在启动登录流程，将使用 {browser.name} 打开登录页面…")
         self.progress.set_percent(None)
 
         args = CliClient.login_args(self._selected_device())
@@ -520,6 +558,11 @@ class LoginDialog(QDialog):
             self._login_url = urls[-1].rstrip(".,);")
             self.open_link_btn.setEnabled(True)
             self.copy_link_btn.setEnabled(True)
+            self._update_status_from_output()
+            if self._login_browser is not None and not self._browser_opened:
+                self._browser_opened = True
+                self._open_link_with(self._login_browser)
+            return
         self._update_status_from_output()
 
     def _update_status_from_output(self) -> None:
@@ -541,11 +584,66 @@ class LoginDialog(QDialog):
     def login_url(self) -> str | None:
         return self._login_url
 
-    def _open_link(self) -> None:
+    def _current_login_url(self) -> str | None:
         urls = _URL_RE.findall(self._output_buffer)
-        url = self._login_url or (urls[-1] if urls else None)
+        return self._login_url or (urls[-1] if urls else None)
+
+    def _open_link(self) -> None:
+        url = self._current_login_url()
         if url:
             QDesktopServices.openUrl(QUrl(url))
+
+    def _build_browser_menu(self) -> QMenu:
+        menu = QMenu(self)
+        browsers = detect_browsers()
+        known = {os.path.normcase(os.path.normpath(b.executable)) for b in browsers}
+        if self._custom_browser is not None:
+            key = os.path.normcase(os.path.normpath(self._custom_browser.executable))
+            if key not in known:
+                browsers.append(self._custom_browser)
+        for browser in browsers:
+            action = menu.addAction(f"使用 {browser.name} 开始登录")
+            action.triggered.connect(lambda checked=False, b=browser: self._start_with_browser(b))
+        if not browsers:
+            empty = menu.addAction("未检测到 Edge / Chrome / Firefox / Brave")
+            empty.setEnabled(False)
+        menu.addSeparator()
+        custom_action = menu.addAction("选择其他浏览器…")
+        custom_action.triggered.connect(self._choose_browser_and_start)
+        return menu
+
+    def _show_browser_menu(self) -> None:
+        if self._started:
+            return
+        menu = self._build_browser_menu()
+        menu.exec(self.start_menu_btn.mapToGlobal(self.start_menu_btn.rect().bottomLeft()))
+
+    def _choose_browser_and_start(self) -> None:
+        path, _selected = QFileDialog.getOpenFileName(
+            self,
+            "选择浏览器程序",
+            "",
+            "可执行文件 (*.exe);;所有文件 (*)",
+        )
+        if not path:
+            return
+        name = os.path.splitext(os.path.basename(path))[0] or "自定义浏览器"
+        browser = BrowserInfo(name=name, executable=path)
+        self._custom_browser = browser
+        self._start_with_browser(browser)
+
+    def _open_link_with(self, browser: BrowserInfo) -> None:
+        url = self._current_login_url()
+        if not url:
+            return
+        if launch_browser(browser.executable, url):
+            self._set_status(f"已用 {browser.name} 打开登录页面，请在浏览器中完成登录")
+        else:
+            show_error(
+                self,
+                "无法打开浏览器",
+                f"未能启动 {browser.name}，请确认程序仍然可用，或选择其他浏览器。",
+            )
 
     def _copy_link(self) -> None:
         if self._output_buffer.strip():
@@ -556,6 +654,7 @@ class LoginDialog(QDialog):
             self._started = False
             self._set_status("无法启动登录进程，请检查 codex-auth 是否可正常执行", error=True)
             self.start_btn.setEnabled(True)
+            self.start_menu_btn.setEnabled(True)
             self.start_btn.setText("重新开始登录")
             self.method_combo.setEnabled(True)
             self.progress.set_percent(None)
@@ -579,6 +678,7 @@ class LoginDialog(QDialog):
             self.log_view.appendPlainText("")
             self.log_view.appendPlainText(f"[退出码 {exit_code}] {tail}")
         self.start_btn.setEnabled(True)
+        self.start_menu_btn.setEnabled(True)
         self.start_btn.setText("重新开始登录")
         self.method_combo.setEnabled(True)
 
@@ -923,3 +1023,154 @@ class AlreadyRunningDialog(QDialog):
     def _open_existing(self) -> None:
         self.open_requested = True
         self.accept()
+
+
+# ---------------------------------------------------------------------------
+# 设置二级界面：高级与诊断
+# ---------------------------------------------------------------------------
+
+class AdvancedSettingsDialog(QDialog):
+    """设置页的二级界面：codex-auth 路径、打开日志目录与导出诊断。"""
+
+    def __init__(self, controller, parent: QWidget | None = None):
+        super().__init__(parent)
+        self.controller = controller
+        self.applied = False
+        _dialog_title_bar(self, "高级与诊断")
+        self.setModal(True)
+        self.setMinimumWidth(580)
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(22, 20, 22, 18)
+        layout.setSpacing(12)
+        layout.addWidget(make_label("高级与诊断", "cardTitle"))
+
+        path_card = Card(padding=14, spacing=8)
+        path_card.vbox.addWidget(make_label("codex-auth 路径", "sectionTitle"))
+        path_card.vbox.addWidget(
+            make_label(
+                "留空则自动探测 npm 全局目录与 PATH。也可以手动指定 codex-auth 可执行文件或命令脚本。",
+                "small",
+                wrap=True,
+            )
+        )
+        path_row = QHBoxLayout()
+        path_row.setSpacing(8)
+        self.path_edit = QLineEdit(str(controller.settings.codex_auth_path or ""))
+        self.path_edit.setPlaceholderText("留空则自动检测")
+        path_row.addWidget(self.path_edit, 1)
+        self.browse_btn = make_button("浏览…", icon_name="folder", size="sm", on_click=self._browse_path)
+        path_row.addWidget(self.browse_btn)
+        path_card.vbox.addLayout(path_row)
+        self.detected_label = make_label("", "muted", wrap=True)
+        path_card.vbox.addWidget(self.detected_label)
+        path_actions = QHBoxLayout()
+        path_actions.setSpacing(8)
+        self.reset_path_btn = make_button(
+            "恢复自动检测", variant="ghost", size="sm", on_click=self._reset_path
+        )
+        path_actions.addWidget(self.reset_path_btn)
+        path_actions.addStretch(1)
+        self.apply_path_btn = make_button(
+            "保存并重新检测", variant="primary", size="sm", on_click=self._apply_path
+        )
+        path_actions.addWidget(self.apply_path_btn)
+        path_card.vbox.addLayout(path_actions)
+        layout.addWidget(path_card)
+
+        diag_card = Card(padding=14, spacing=8)
+        diag_card.vbox.addWidget(make_label("日志与诊断", "sectionTitle"))
+        log_dir = str(controller.data_dir / "logs")
+        self.log_dir_label = make_label(f"日志目录：{log_dir}", "small", wrap=True)
+        self.log_dir_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        diag_card.vbox.addWidget(self.log_dir_label)
+        diag_card.vbox.addWidget(
+            make_label(
+                "诊断包包含运行环境摘要、已脱敏日志与设置文件，不包含账号凭证。",
+                "muted",
+                wrap=True,
+            )
+        )
+        diag_actions = QHBoxLayout()
+        diag_actions.setSpacing(8)
+        self.open_log_btn = make_button(
+            "打开日志目录", icon_name="folder", size="sm", on_click=self._open_log_dir
+        )
+        self.export_btn = make_button(
+            "导出诊断…", icon_name="archive", size="sm", on_click=self._export_diagnostics
+        )
+        diag_actions.addWidget(self.open_log_btn)
+        diag_actions.addWidget(self.export_btn)
+        diag_actions.addStretch(1)
+        diag_card.vbox.addLayout(diag_actions)
+        layout.addWidget(diag_card)
+
+        buttons = QHBoxLayout()
+        buttons.addStretch(1)
+        close_btn = make_button("关闭", variant="ghost", on_click=self.reject)
+        buttons.addWidget(close_btn)
+        layout.addLayout(buttons)
+
+        controller.state_changed.connect(self._sync_runtime)
+        self._sync_runtime()
+
+    def _sync_runtime(self) -> None:
+        info = self.controller.state.cli_info
+        if info.available:
+            self.detected_label.setText(f"当前检测到：{info.executable or '未知'}（版本 {info.version or '未知'}）")
+        else:
+            self.detected_label.setText("当前未检测到可用的 codex-auth")
+
+    def _browse_path(self) -> None:
+        current = self.path_edit.text().strip()
+        start_dir = os.path.dirname(current) if current and os.path.isdir(os.path.dirname(current)) else ""
+        path, _selected = QFileDialog.getOpenFileName(
+            self,
+            "选择 codex-auth 可执行文件",
+            start_dir,
+            "可执行文件 (*.exe *.cmd *.bat);;所有文件 (*)",
+        )
+        if path:
+            self.path_edit.setText(path)
+
+    def _reset_path(self) -> None:
+        self.path_edit.setText("")
+
+    def _apply_path(self) -> None:
+        path = self.path_edit.text().strip()
+        if path and not os.path.isfile(path):
+            show_error(self, "路径无效", "指定的 codex-auth 路径不存在或不是文件，请重新选择。")
+            return
+        self.controller.update_settings(codex_auth_path=path)
+        self.controller.redetect()
+        self.applied = True
+        self.accept()
+
+    def _open_log_dir(self) -> None:
+        log_dir = self.controller.data_dir / "logs"
+        try:
+            log_dir.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            show_error(self, "无法打开日志目录", f"无法创建日志目录：{exc}")
+            return
+        if not QDesktopServices.openUrl(QUrl.fromLocalFile(str(log_dir))):
+            show_error(self, "无法打开日志目录", "系统未能打开日志目录，请手动前往查看。")
+
+    def _export_diagnostics(self) -> None:
+        default_name = f"CodexAuthGUI-诊断-{datetime.now().strftime('%Y%m%d-%H%M%S')}.zip"
+        target, _selected = QFileDialog.getSaveFileName(
+            self,
+            "导出诊断信息",
+            os.path.join(os.path.expanduser("~"), default_name),
+            "ZIP 压缩包 (*.zip)",
+        )
+        if not target:
+            return
+        if not target.lower().endswith(".zip"):
+            target += ".zip"
+        try:
+            export_diagnostics(self.controller, target)
+        except OSError as exc:
+            show_error(self, "导出失败", f"无法写入诊断文件：{exc}")
+            return
+        show_info(self, "导出成功", f"诊断信息已导出到：\n{target}")

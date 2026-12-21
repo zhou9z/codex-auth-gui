@@ -371,8 +371,15 @@ class CliClient:
 
     # -- 高层操作 ---------------------------------------------------------
 
-    def list_accounts(self, mode: str = "api", timeout: float | None = None) -> tuple[AccountList, CommandResult]:
+    def list_accounts(
+        self,
+        mode: str = "api",
+        timeout: float | None = None,
+        active_only: bool = False,
+    ) -> tuple[AccountList, CommandResult]:
         args = ["list", "--json"]
+        if active_only:
+            args.append("--active")
         if mode == "local":
             args.append("--skip-api")
         doc, result = self.run_json(args, timeout=timeout if timeout is not None else 45.0)

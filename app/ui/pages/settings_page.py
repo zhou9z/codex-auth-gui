@@ -22,7 +22,7 @@ from ...core.settings import (
     is_autostart_enabled,
     set_autostart,
 )
-from ..dialogs import show_error
+from ..dialogs import AdvancedSettingsDialog, show_error
 from ..widgets import (
     Badge,
     Card,
@@ -186,6 +186,16 @@ class SettingsPage(BasePage):
                 self.notify_switch,
             )
         )
+        tray_card.vbox.addWidget(Separator())
+        self.reset_reminder_switch = ToggleSwitch()
+        self.reset_reminder_switch.toggled.connect(self._on_reset_reminder_toggled)
+        tray_card.vbox.addWidget(
+            self._setting_row(
+                "重置额度临期提醒",
+                "有可用重置额度将在 24 小时内到期时，通过系统托盘通知提醒，避免过期浪费。",
+                self.reset_reminder_switch,
+            )
+        )
         layout.addWidget(tray_card)
 
         # -- 工作区备份 ------------------------------------------------------
@@ -220,6 +230,10 @@ class SettingsPage(BasePage):
         env_title = QHBoxLayout()
         env_title.addWidget(make_label("运行环境", "sectionTitle"))
         env_title.addStretch(1)
+        advanced_btn = make_button(
+            "高级与诊断…", icon_name="settings", size="sm", on_click=self._open_advanced
+        )
+        env_title.addWidget(advanced_btn)
         redetect_btn = make_button("重新检测", icon_name="refresh", size="sm", on_click=controller.redetect)
         env_title.addWidget(redetect_btn)
         env_card.vbox.addLayout(env_title)
@@ -292,6 +306,7 @@ class SettingsPage(BasePage):
             (self.minimize_switch, settings.minimize_to_tray),
             (self.autostart_switch, self._autostart_actual),
             (self.notify_switch, settings.notifications_enabled),
+            (self.reset_reminder_switch, settings.reset_reminder_enabled),
         ):
             switch.blockSignals(True)
             switch.setChecked(value)
@@ -328,6 +343,7 @@ class SettingsPage(BasePage):
             (self.minimize_switch, settings.minimize_to_tray),
             (self.autostart_switch, self._autostart_actual),
             (self.notify_switch, settings.notifications_enabled),
+            (self.reset_reminder_switch, settings.reset_reminder_enabled),
         ):
             if switch.isChecked() != value:
                 switch.blockSignals(True)
@@ -431,6 +447,15 @@ class SettingsPage(BasePage):
 
     def _on_notify_toggled(self, checked: bool) -> None:
         self.controller.update_settings(notifications_enabled=checked)
+
+    def _on_reset_reminder_toggled(self, checked: bool) -> None:
+        self.controller.update_settings(reset_reminder_enabled=checked)
+
+    def _open_advanced(self) -> None:
+        dialog = AdvancedSettingsDialog(self.controller, self)
+        dialog.exec()
+        if dialog.applied:
+            self.main_window.show_toast("已保存 codex-auth 路径，正在重新检测…")
 
     def _change_backup_dir(self) -> None:
         current = str(self.controller.backup_manager.backup_root)

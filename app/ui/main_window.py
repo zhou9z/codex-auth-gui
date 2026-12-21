@@ -19,7 +19,7 @@ from PySide6.QtWidgets import (
 
 from .. import APP_NAME, __version__
 from ..controller import AppController
-from ..core.models import format_percent, format_reset_credit_expiry
+from ..core.models import format_duration, format_local, format_percent, format_reset_credit_expiry
 from ..core.privacy import mask_text
 from ..core.settings import AppSettings
 from . import icons
@@ -151,6 +151,7 @@ class MainWindow(QMainWindow):
         controller.operation_failed.connect(self._on_operation_failed)
         controller.client_action_done.connect(self._on_client_action_done)
         controller.quota_recovered.connect(self._on_quota_recovered)
+        controller.reset_credit_expiring.connect(self._on_reset_credit_expiring)
         controller.toast_requested.connect(self.show_toast)
         theme_manager.changed.connect(self._on_theme_changed)
 
@@ -396,3 +397,17 @@ class MainWindow(QMainWindow):
             "额度已恢复",
             f"{mask_text(item.account_label)} 的{item.window_label}已重置，当前剩余 {format_percent(item.current_remaining)}。",
         )
+
+    def _on_reset_credit_expiring(self, item) -> None:
+        if not self.controller.settings.reset_reminder_enabled:
+            return
+        name = mask_text(item.account_label) or item.account_label
+        when = format_local(item.expires_at, "%m-%d %H:%M") or "未知"
+        remaining = format_duration(item.remaining_seconds)
+        message = (
+            f"{name} 有 {item.card_count} 张可用重置额度将在 {remaining}后到期（{when}），请及时使用。"
+        )
+        if self.tray_controller is not None and self.tray_controller.available:
+            self.tray_controller.notify("重置额度即将到期", message)
+        else:
+            self.show_toast(message)

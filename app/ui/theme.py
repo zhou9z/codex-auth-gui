@@ -437,6 +437,23 @@ QToolButton:disabled {
 QToolButton[variant="danger"]:hover {
     background-color: $critical_bg;
 }
+QToolButton#splitArrow {
+    background-color: transparent;
+    border: 1px solid $border;
+    border-radius: 7px;
+    padding: 3px;
+}
+QToolButton#splitArrow:hover {
+    background-color: $card_hover;
+    border-color: $border_strong;
+}
+QToolButton#splitArrow:pressed {
+    background-color: $card_active;
+}
+QToolButton#splitArrow:disabled {
+    border-color: $border;
+    background-color: transparent;
+}
 
 QLineEdit, QPlainTextEdit, QTextEdit {
     background-color: $input_bg;
