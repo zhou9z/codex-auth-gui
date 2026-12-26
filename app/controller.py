@@ -27,6 +27,8 @@ from .core.models import (
     RemoveResult,
     ResetResult,
     SwitchResult,
+    account_quota_exhausted,
+    choose_auto_switch_candidate,
     detect_expiring_reset_credits,
     detect_quota_recovery,
 )
@@ -160,6 +162,9 @@ class AppController(QObject):
     client_action_done = Signal(str, bool, str)  # action, ok, message
     quota_recovered = Signal(object)         # QuotaRecovery
     reset_credit_expiring = Signal(object)   # ResetCreditReminder
+    auto_switched = Signal(object, object)   # 原账号, 新账号
+    auto_switch_unavailable = Signal(object)  # 当前已用尽账号
+    auto_switch_failed = Signal(object, str)  # 目标账号, 错误信息
     tray_switch_done = Signal(object, bool)  # SwitchResult, auto_restart
     toast_requested = Signal(str, str)       # message, level
 
@@ -195,6 +200,8 @@ class AppController(QObject):
         self._previous_accounts: AccountList | None = None
         self._refresh_callback: Callable[[bool], None] | None = None
         self._reset_reminder_sent: set[str] = set()
+        self._auto_switch_cycle_keys: set[str] = set()
+        self._auto_switch_unavailable_notified: set[str] = set()
 
         self._refresh_timer = QTimer(self)
         self._refresh_timer.setSingleShot(False)
@@ -217,6 +224,7 @@ class AppController(QObject):
     def update_settings(self, **changes) -> AppSettings:
         was_price_enabled = self.settings.daily_price_enabled
         was_reset_reminder = self.settings.reset_reminder_enabled
+        was_auto_switch = self.settings.auto_switch_enabled
         self.settings = replace(self.settings, **changes).normalized()
         try:
             self.settings_store.save(self.settings)
@@ -229,7 +237,12 @@ class AppController(QObject):
             self.refresh_daily_price_async()
         if self.settings.reset_reminder_enabled and not was_reset_reminder:
             self._check_reset_credit_reminders(self.state.accounts)
+        if self.settings.auto_switch_enabled != was_auto_switch:
+            self._auto_switch_cycle_keys.clear()
+            self._auto_switch_unavailable_notified.clear()
         self.emit_state()
+        if self.settings.auto_switch_enabled and not was_auto_switch:
+            self._maybe_auto_switch(self.state.accounts)
         return self.settings
 
     # -- 敏感信息打码与日抛价格 ---------------------------------------------
@@ -443,6 +456,7 @@ class AppController(QObject):
         self._refresh_callback = None
         if callback is not None:
             callback(True)
+        self._maybe_auto_switch(accounts)
 
     def _on_refresh_error(self, exc: BaseException, manual: bool) -> None:
         self.state.refreshing = False
@@ -479,6 +493,65 @@ class AppController(QObject):
                 continue
             self._reset_reminder_sent.add(reminder.dedupe_key)
             self.reset_credit_expiring.emit(reminder)
+
+    # -- 额度用尽自动切换账号 -----------------------------------------------
+
+    def _maybe_auto_switch(self, accounts: AccountList | None) -> None:
+        """当前账号额度用尽且开启自动切换时，切换到其他仍有额度的账号。"""
+        if accounts is None:
+            return
+        active = accounts.active_account
+        if active is None:
+            return
+        now = time.time()
+        if not account_quota_exhausted(active, now):
+            self._auto_switch_cycle_keys.clear()
+            self._auto_switch_unavailable_notified.clear()
+            return
+        if not self.settings.auto_switch_enabled:
+            return
+        if self.state.operation is not None or self.state.refreshing or self._exclusive_count > 0:
+            return
+        if active.account_key not in self._auto_switch_cycle_keys:
+            self._auto_switch_cycle_keys.add(active.account_key)
+        candidate = choose_auto_switch_candidate(
+            accounts,
+            active.account_key,
+            now,
+            exclude_keys=self._auto_switch_cycle_keys,
+        )
+        if candidate is None:
+            if active.account_key not in self._auto_switch_unavailable_notified:
+                self._auto_switch_unavailable_notified.add(active.account_key)
+                self.auto_switch_unavailable.emit(active)
+            return
+        self._start_auto_switch(active, candidate)
+
+    def _start_auto_switch(self, from_account: Account, target: Account) -> bool:
+        if not self._begin_operation("正在自动切换账号…"):
+            return False
+        service = self.service
+        if service is None:
+            self._finish_operation()
+            return False
+        target_key = target.account_key
+
+        def on_success(result: SwitchResult) -> None:
+            self._apply_active_account(result.account)
+            self._finish_operation()
+            logger.info("账号额度已用尽，已自动切换到 %s", target_key)
+            self.auto_switched.emit(from_account, result.account)
+            self.refresh_async(manual=False)
+
+        def on_error(exc: BaseException) -> None:
+            self._finish_operation()
+            self._auto_switch_cycle_keys.add(target_key)
+            message = friendly_message(exc)
+            logger.info("自动切换账号失败：%s", message)
+            self.auto_switch_failed.emit(target, message)
+
+        self.cli_runner.submit(lambda: service.switch(target_key), on_success, on_error)
+        return True
 
     # -- 通用操作封装 -----------------------------------------------------
 
@@ -542,6 +615,8 @@ class AppController(QObject):
         assert service is not None
 
         def on_success(result: SwitchResult) -> None:
+            self._auto_switch_cycle_keys.clear()
+            self._auto_switch_unavailable_notified.clear()
             self._apply_active_account(result.account)
             self._finish_operation()
             if auto_restart:
@@ -568,6 +643,8 @@ class AppController(QObject):
         assert service is not None
 
         def on_success(result: SwitchResult) -> None:
+            self._auto_switch_cycle_keys.clear()
+            self._auto_switch_unavailable_notified.clear()
             self._apply_active_account(result.account)
             self._finish_operation()
             self.switch_succeeded.emit(result)

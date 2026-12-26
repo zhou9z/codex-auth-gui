@@ -197,12 +197,14 @@ class TrayController(QObject):
             lines = ["Codex Auth GUI", f"当前账号：{name} · {active.plan_label}"]
             lines.append(f"5 小时剩余：{_quota_text(active.usage.primary, now)}")
             lines.append(f"每周剩余：{_quota_text(active.usage.secondary, now)}")
+            lines.append(f"自动切换账号：{'已开启' if self.controller.settings.auto_switch_enabled else '已关闭'}")
             if state.last_refresh_at:
                 lines.append(f"数据更新于 {format_local(state.last_refresh_at, '%H:%M:%S')}")
             self.tray.setToolTip("\n".join(lines))
         else:
             self._account_action.setText("当前账号：无" if not accounts else "当前账号：未激活")
             tip = "Codex Auth GUI\n" + ("未检测到 codex-auth" if state.cli_error is not None else "暂无激活账号")
+            tip += f"\n自动切换账号：{'已开启' if self.controller.settings.auto_switch_enabled else '已关闭'}"
             self.tray.setToolTip(tip)
 
         if state.client_running:

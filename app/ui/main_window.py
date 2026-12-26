@@ -152,6 +152,9 @@ class MainWindow(QMainWindow):
         controller.client_action_done.connect(self._on_client_action_done)
         controller.quota_recovered.connect(self._on_quota_recovered)
         controller.reset_credit_expiring.connect(self._on_reset_credit_expiring)
+        controller.auto_switched.connect(self._on_auto_switched)
+        controller.auto_switch_unavailable.connect(self._on_auto_switch_unavailable)
+        controller.auto_switch_failed.connect(self._on_auto_switch_failed)
         controller.toast_requested.connect(self.show_toast)
         theme_manager.changed.connect(self._on_theme_changed)
 
@@ -411,3 +414,28 @@ class MainWindow(QMainWindow):
             self.tray_controller.notify("重置额度即将到期", message)
         else:
             self.show_toast(message)
+
+    def _notify_auto_switch(self, title: str, message: str) -> None:
+        if self.tray_controller is not None and self.tray_controller.available:
+            self.tray_controller.notify(title, message, 10000)
+        if self.isVisible():
+            self.show_toast(message)
+
+    def _on_auto_switched(self, from_account, to_account) -> None:
+        from_name = mask_text(from_account.display_name) or from_account.display_name
+        to_name = mask_text(to_account.display_name) or to_account.display_name
+        message = (
+            f"任务未完成：{from_name} 额度已用完，已自动切换到 {to_name}，"
+            "请手动继续未完成的任务。"
+        )
+        self._notify_auto_switch("已自动切换账号", message)
+
+    def _on_auto_switch_unavailable(self, account) -> None:
+        name = mask_text(account.display_name) or account.display_name
+        message = f"{name} 额度已用完，没有其他可用账号可自动切换，请手动处理。"
+        self._notify_auto_switch("无法自动切换账号", message)
+
+    def _on_auto_switch_failed(self, account, error: str) -> None:
+        name = mask_text(account.display_name) or account.display_name
+        message = f"自动切换到 {name} 失败：{error}"
+        self._notify_auto_switch("自动切换账号失败", message)

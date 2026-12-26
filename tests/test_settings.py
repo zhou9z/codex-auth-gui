@@ -42,6 +42,7 @@ def test_settings_store_roundtrip(tmp_path):
         minimize_to_tray=False,
         autostart=True,
         notifications_enabled=True,
+        auto_switch_enabled=True,
         backup_dir=str(tmp_path / "mybackups"),
     )
     store.save(custom)

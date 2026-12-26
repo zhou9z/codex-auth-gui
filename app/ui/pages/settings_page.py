@@ -126,6 +126,22 @@ class SettingsPage(BasePage):
         )
         layout.addWidget(refresh_card)
 
+        # -- 账号切换 --------------------------------------------------------
+        switch_card = Card(padding=18, spacing=12)
+        switch_card.vbox.addWidget(make_label("账号切换", "sectionTitle"))
+        self.auto_switch_accounts = ToggleSwitch()
+        self.auto_switch_accounts.toggled.connect(self._on_auto_switch_accounts_toggled)
+        switch_card.vbox.addWidget(
+            self._setting_row(
+                "自动切换账号",
+                "当前账号额度用完后，自动切换到仍有可用额度的其他账号，并提醒你继续未完成的任务。默认关闭。",
+                self.auto_switch_accounts,
+            )
+        )
+        self.auto_switch_status_label = make_label("", "muted")
+        switch_card.vbox.addWidget(self.auto_switch_status_label)
+        layout.addWidget(switch_card)
+
         # -- Codex 客户端 ----------------------------------------------------
         client_card = Card(padding=18, spacing=12)
         client_card.vbox.addWidget(make_label("Codex 客户端", "sectionTitle"))
@@ -307,6 +323,7 @@ class SettingsPage(BasePage):
             (self.autostart_switch, self._autostart_actual),
             (self.notify_switch, settings.notifications_enabled),
             (self.reset_reminder_switch, settings.reset_reminder_enabled),
+            (self.auto_switch_accounts, settings.auto_switch_enabled),
         ):
             switch.blockSignals(True)
             switch.setChecked(value)
@@ -344,11 +361,16 @@ class SettingsPage(BasePage):
             (self.autostart_switch, self._autostart_actual),
             (self.notify_switch, settings.notifications_enabled),
             (self.reset_reminder_switch, settings.reset_reminder_enabled),
+            (self.auto_switch_accounts, settings.auto_switch_enabled),
         ):
             if switch.isChecked() != value:
                 switch.blockSignals(True)
                 switch.setChecked(value)
                 switch.blockSignals(False)
+        if settings.auto_switch_enabled:
+            self.auto_switch_status_label.setText("当前状态：已开启，当前账号额度用完后会自动切换账号并提醒。")
+        else:
+            self.auto_switch_status_label.setText("当前状态：已关闭。")
 
         backup_dir = str(self.controller.backup_manager.backup_root)
         self.backup_dir_label.setText(backup_dir)
@@ -450,6 +472,9 @@ class SettingsPage(BasePage):
 
     def _on_reset_reminder_toggled(self, checked: bool) -> None:
         self.controller.update_settings(reset_reminder_enabled=checked)
+
+    def _on_auto_switch_accounts_toggled(self, checked: bool) -> None:
+        self.controller.update_settings(auto_switch_enabled=checked)
 
     def _open_advanced(self) -> None:
         dialog = AdvancedSettingsDialog(self.controller, self)

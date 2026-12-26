@@ -12,6 +12,8 @@ from app.core.models import (
     UsageInfo,
     UsageRefresh,
     UsageWindow,
+    account_quota_exhausted,
+    choose_auto_switch_candidate,
     detect_expiring_reset_credits,
     detect_quota_recovery,
     filter_accounts,
@@ -43,6 +45,55 @@ def test_usage_window_remaining_and_stale():
     assert UsageWindow(used_percent=None).remaining_percent is None
     assert UsageWindow.from_dict(None) is None
     assert UsageWindow.from_dict({"used_percent": "abc"}).used_percent is None
+
+
+def test_quota_exhaustion_and_auto_switch_candidate():
+    now = 1_800_000_000
+
+    def account(key: str, primary_used: float | None, secondary_used: float | None, *, active: bool = False) -> Account:
+        doc = make_account_doc(key, f"{key}@example.com", key, "plus", active)
+        doc["usage"]["primary"] = (
+            {"used_percent": primary_used, "window_minutes": 300, "resets_at": now + 3600}
+            if primary_used is not None
+            else None
+        )
+        doc["usage"]["secondary"] = (
+            {"used_percent": secondary_used, "window_minutes": 10080, "resets_at": now + 86400}
+            if secondary_used is not None
+            else None
+        )
+        return Account.from_dict(doc)
+
+    exhausted = account("active", 100, 20, active=True)
+    assert account_quota_exhausted(exhausted, now) is True
+    assert account_quota_exhausted(account("ok", 50, 20), now) is False
+    assert account_quota_exhausted(account("unknown", None, None), now) is False
+    stale = UsageWindow(used_percent=100, window_minutes=300, resets_at=now - 10)
+    assert account_quota_exhausted(
+        Account.from_dict(
+            {
+                **make_account_doc("stale", "stale@example.com", None, "plus", True),
+                "usage": {**make_account_doc()["usage"], "primary": {"used_percent": 100, "window_minutes": 300, "resets_at": now - 10}},
+            }
+        ),
+        now,
+    ) is False
+    assert stale.is_stale(now) is True
+
+    accounts = AccountList(
+        schema_version=1,
+        active_account_key="active",
+        accounts=(
+            exhausted,
+            account("best", 10, 20),
+            account("mid", 30, 40),
+            account("exhausted2", 50, 100),
+            account("unknown", None, None),
+        ),
+        fetched_at=now,
+    )
+    assert choose_auto_switch_candidate(accounts, "active", now).account_key == "best"
+    assert choose_auto_switch_candidate(accounts, "active", now, exclude_keys={"best"}).account_key == "mid"
 
 
 def test_quota_levels():

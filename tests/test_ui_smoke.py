@@ -906,6 +906,122 @@ def test_overview_reuses_cards_on_refresh(app_env, qapp):
     assert overview._cards[1].property("active") == "true"
 
 
+def test_auto_switch_settings_toggle_and_status(app_env, qapp):
+    controller, window, _theme, store, _codex_home, _fake_cli = app_env
+    window._navigate("settings")
+    qapp.processEvents()
+    page = window.pages["settings"]
+    assert page.auto_switch_accounts.isChecked() is False
+    assert "已关闭" in page.auto_switch_status_label.text()
+    page.auto_switch_accounts.setChecked(True)
+    qapp.processEvents()
+    assert controller.settings.auto_switch_enabled is True
+    saved = json.loads(store.path.read_text(encoding="utf-8"))
+    assert saved["auto_switch_enabled"] is True
+    assert "已开启" in page.auto_switch_status_label.text()
+    page.auto_switch_accounts.setChecked(False)
+    qapp.processEvents()
+    assert controller.settings.auto_switch_enabled is False
+
+
+def test_auto_switch_on_quota_exhausted_and_notification(app_env, qapp, monkeypatch):
+    controller, window, _theme, _store, _codex_home, fake_cli = app_env
+    state = fake_cli.read_state()
+    for account in state["accounts"]:
+        if account["account_key"] == "user-1::acct-1":
+            account["usage"]["primary"]["used_percent"] = 100
+        elif account["account_key"] == "user-2::acct-2":
+            account["usage"]["primary"]["used_percent"] = 10
+            account["usage"]["secondary"]["used_percent"] = 20
+    fake_cli.write_state(state)
+
+    controller.refresh_async(manual=False)
+    assert _wait_until(
+        qapp,
+        lambda: not controller.state.refreshing
+        and controller.state.accounts is not None
+        and controller.state.accounts.active_account.usage.primary.used_percent == 100,
+    )
+    controller.cli_runner.wait_idle(3000)
+    qapp.processEvents()
+    # 开关关闭时不自动切换
+    assert fake_cli.read_state()["active_account_key"] == "user-1::acct-1"
+
+    switched: list[tuple[str, str]] = []
+    modal: list = []
+    restarts: list[bool] = []
+    notes: list[tuple[str, str]] = []
+    toasts: list[str] = []
+    controller.auto_switched.connect(lambda old, new: switched.append((old.account_key, new.account_key)))
+    controller.switch_succeeded.connect(modal.append)
+    monkeypatch.setattr(controller, "restart_client", lambda: restarts.append(True))
+
+    class FakeTray:
+        available = True
+
+        def notify(self, title: str, message: str, msecs: int = 6000) -> None:
+            notes.append((title, message))
+
+    window.tray_controller = FakeTray()
+    monkeypatch.setattr(window, "show_toast", lambda text, *a, **k: toasts.append(text))
+
+    controller.update_settings(auto_switch_enabled=True)
+    assert _wait_until(
+        qapp,
+        lambda: bool(switched) and not controller.state.operation and not controller.state.refreshing,
+    )
+    controller.cli_runner.wait_idle(3000)
+    qapp.processEvents()
+
+    assert fake_cli.read_state()["active_account_key"] == "user-2::acct-2"
+    assert switched == [("user-1::acct-1", "user-2::acct-2")]
+    assert modal == []
+    assert restarts == []
+    assert notes and notes[0][0] == "已自动切换账号"
+    assert "任务未完成" in notes[0][1]
+    assert "已自动切换到" in notes[0][1]
+    assert "请手动继续未完成的任务" in notes[0][1]
+    assert toasts and "任务未完成" in toasts[0]
+
+
+def test_auto_switch_unavailable_notifies_once(app_env, qapp):
+    controller, window, _theme, _store, _codex_home, fake_cli = app_env
+    state = fake_cli.read_state()
+    for account in state["accounts"]:
+        if account["account_key"] == "user-1::acct-1":
+            account["usage"]["primary"]["used_percent"] = 100
+        elif account["account_key"] == "user-2::acct-2":
+            account["usage"]["secondary"]["used_percent"] = 100
+    fake_cli.write_state(state)
+    controller.refresh_async(manual=False)
+    assert _wait_until(
+        qapp,
+        lambda: not controller.state.refreshing
+        and controller.state.accounts is not None
+        and controller.state.accounts.active_account.usage.primary.used_percent == 100,
+    )
+    controller.cli_runner.wait_idle(3000)
+    qapp.processEvents()
+
+    unavailable: list[str] = []
+    controller.auto_switch_unavailable.connect(lambda account: unavailable.append(account.account_key))
+    toasts: list[str] = []
+    monkeypatch_toast = lambda text, *a, **k: toasts.append(text)
+    window.show_toast = monkeypatch_toast  # type: ignore[method-assign]
+
+    controller.update_settings(auto_switch_enabled=True)
+    qapp.processEvents()
+    assert unavailable == ["user-1::acct-1"]
+    assert toasts and "没有其他可用账号" in toasts[0]
+    assert fake_cli.read_state()["active_account_key"] == "user-1::acct-1"
+
+    controller.refresh_async(manual=False)
+    assert _wait_until(qapp, lambda: not controller.state.refreshing)
+    controller.cli_runner.wait_idle(3000)
+    qapp.processEvents()
+    assert unavailable == ["user-1::acct-1"]
+
+
 def test_settings_reset_reminder_and_advanced_dialog(app_env, qapp, tmp_path, monkeypatch):
     controller, window, _theme, store, _codex_home, _fake_cli = app_env
     window._navigate("settings")

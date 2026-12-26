@@ -516,6 +516,60 @@ class AccountList:
 
 
 # ---------------------------------------------------------------------------
+# 额度耗尽自动切换
+# ---------------------------------------------------------------------------
+
+def window_exhausted(window: UsageWindow | None, now: float) -> bool:
+    """额度窗口是否已用尽；已过重置时间的旧快照按未知处理。"""
+    if window is None or window.remaining_percent is None:
+        return False
+    if window.is_stale(now):
+        return False
+    return window.remaining_percent <= 0.0
+
+
+def account_quota_exhausted(account: Account, now: float) -> bool:
+    """5 小时或每周任一额度窗口用尽即视为当前账号额度用尽。"""
+    return window_exhausted(account.usage.primary, now) or window_exhausted(account.usage.secondary, now)
+
+
+def account_remaining_score(account: Account, now: float) -> float | None:
+    """候选账号的剩余额度评分：取已知且未过期窗口中的最低剩余百分比。"""
+    values: list[float] = []
+    for window in (account.usage.primary, account.usage.secondary):
+        if window is None or window.remaining_percent is None or window.is_stale(now):
+            continue
+        values.append(window.remaining_percent)
+    if not values:
+        return None
+    return min(values)
+
+
+def choose_auto_switch_candidate(
+    accounts: AccountList,
+    active_account_key: str,
+    now: float,
+    exclude_keys: set[str] | None = None,
+) -> Account | None:
+    """选择剩余额度最多的可切换账号；未知或已用尽的账号跳过。"""
+    excluded = exclude_keys or set()
+    best: Account | None = None
+    best_score = -1.0
+    for account in accounts.accounts:
+        if account.account_key == active_account_key or account.account_key in excluded:
+            continue
+        if account_quota_exhausted(account, now):
+            continue
+        score = account_remaining_score(account, now)
+        if score is None or score <= 0:
+            continue
+        if score > best_score:
+            best_score = score
+            best = account
+    return best
+
+
+# ---------------------------------------------------------------------------
 # 切换 / 移除 / 登录状态
 # ---------------------------------------------------------------------------
 

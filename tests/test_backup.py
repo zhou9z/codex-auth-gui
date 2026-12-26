@@ -209,7 +209,7 @@ def test_list_backups_records(tmp_path):
     by_id = {record.id: record for record in records}
     assert by_id[first.id].categories == ("sessions",)
     assert by_id[second.id].notes == "第二次备份"
-    assert by_id[second.id].app_version == "1.3.0"
+    assert by_id[second.id].app_version == "1.4.0"
     assert records[0].created_at >= records[1].created_at
     # 非备份目录被忽略
     (tmp_path / "backups" / "random_dir").mkdir()

@@ -57,6 +57,7 @@ class AppSettings:
     autostart: bool = False
     notifications_enabled: bool = False
     reset_reminder_enabled: bool = True
+    auto_switch_enabled: bool = False
     backup_dir: str = ""
     codex_auth_path: str = ""
 
@@ -85,6 +86,7 @@ class AppSettings:
             autostart=bool(self.autostart),
             notifications_enabled=bool(self.notifications_enabled),
             reset_reminder_enabled=bool(self.reset_reminder_enabled),
+            auto_switch_enabled=bool(self.auto_switch_enabled),
             backup_dir=str(self.backup_dir or "").strip(),
             codex_auth_path=str(self.codex_auth_path or "").strip(),
         )
